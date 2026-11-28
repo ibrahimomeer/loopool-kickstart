@@ -1,0 +1,339 @@
+# Loopool: remove n8n, rebuild on a computer-vision backend
+
+**Status: DRAFT for your approval. No code has been written and nothing in the repo was changed except this file.**
+
+## 0. Summary
+
+- The repo is **not** laid out the way the brief describes (no `table-camera.html`, `table-display.html`, `pool-state`/`pool-match`/`pool-action`/`pool-queue` webhooks, frontend app folder or tests). It is one 56-node n8n workflow plus one vanilla-JS single-page app built from `source/src/*`. Details in section 1.
+- All game logic lives in **one file, `source/src/engine.js`** (771 lines), which runs both in the browser demo and inside an n8n Code node. That file is what gets ported to Python. The n8n side only adds an AI vision call and a 0-100 score rubric (`source/workflow-parts.js`).
+- Apart from the shot photo, "Ask the referee", the bar-profile lookup and the camera upload, the UI talks to the backend through **one function** (`api()` in `app.js`, a `GET /pool?action=…` call that returns a "public state" JSON). I keep that JSON shape, so most of the UI survives untouched. The shot-replay map in the UI already expects real ball positions, which the CV pipeline will finally supply.
+- I found **real bugs and security holes in the old code** (section 4), some of which need a rules decision from you. In particular: anyone can call `?action=reset` on a live venue and wipe it, and a ball potted on the 8-ball break can never be respotted.
+- Section 12 lists **8 decisions I need from you** before Phase 0, and the dependencies I want approved.
+
+---
+
+## 1. What is actually in the repo
+
+| Path | What it is |
+|---|---|
+| `source/src/engine.js` | Referee engine: queue, tables, 8/9/10-ball rules, fouls, foul review, undo, ratings, leaderboard, badges, bar profile, events, accounts. 771 lines of plain JS, no dependencies. |
+| `source/workflow-parts.js` | Code-node bodies for the n8n workflow: request readers, email writer, AI shot prompt, **score rubric**, "Ask the referee" brief, commentator brief, bar-profile scraper. |
+| `source/build.js` | Generates `pool-referee.n8n.json` and `index.html` from the sources. I rebuilt both in a scratch copy: **they are byte-identical to the checked-in files**, so `source/` is the truth and there is no hand-edited drift. |
+| `source/src/{head.html, body.html, app.js, player.js, business.js, camera.js, script.js}` | The UI. `head.html` = CSS, `body.html` = markup, `app.js` = shell, TV, staff tablet, data layer; `player.js` = phone app; `business.js` = bar app; `camera.js` = camera page; `script.js` = scripted demo game. |
+| `index.html`, `source/loopool-fragment.html`, `pool-referee.n8n.json` | Build outputs. |
+| `API.md`, `README.md` | Docs (n8n-centric). |
+| `screenshots/`, `hackathon/` | Images. Keep. |
+| `test_videos/demo.mp4` (git-ignored) | **Updated after approval:** you replaced the original 640×360 / 29.97 fps / 5 MB `demo-video` with a **1920×1080, 59.94 fps, 203.6 s, 29 MB** copy of the same footage (H.264 + AAC audio). Static overhead camera, blue felt, all six pockets visible, balls ~50 px wide with numbers readable, no hands in the frames I sampled. It looks like a practice drill with a few shots. The table looks like a roughly 7-ft bar table (about 9 px/cm); Phase 1 settles the size. |
+
+**Where the brief and the repo differ**
+
+1. `table-camera.html`, `table-display.html`: not in the repo. `camera.js` says it is a "port of `loopool/tablecamera.html`". The table display is the `#tv` view inside `app.js`.
+2. `pool-state`, `pool-match`, `pool-action`, `pool-queue`: these are the *original* endpoint names. `API.md` ("From the original endpoints") says they were merged into `GET /pool?action=…`. Only `pool-score` and `pool-apply` still exist under their old names.
+3. There are **no tests** (nothing to port), no `.gitignore`, no Python.
+4. The app is bigger than a referee: player accounts, a bar-profile editor with auto-fill, events/tournaments, a bar directory, email notifications, an "Ask the referee" AI chat and per-shot AI commentary. Most of these are not in the brief (see decision 5).
+5. README mentions "OpenCV (Python) for an earlier computer-vision referee". **That code is not in this repo or its two-commit history.** If you still have it, it could save time.
+
+---
+
+## 2. n8n webhooks and what the UI expects
+
+Eight webhook paths exist (`build.js`). All JSON replies send `Access-Control-Allow-Origin: *`.
+
+| Webhook | Method | Called by | Becomes |
+|---|---|---|---|
+| `/pool-app` | GET | Browser page load (serves the whole app as HTML) | FastAPI static files |
+| `/pool?action=…` | GET | `app.js api()`: every screen, the staff tablet, the bar app, the camera page's "Table now" poll (adds `&cams=T1,…`) | REST actions + WebSocket state push |
+| `/pool-score` | POST multipart | `camera.js pump()`: `table`, `ball_set`, `frame_start`, `frame_mid_1..4`, `frame_end`, `frame_diff` (JPEGs) | **Deleted.** Replaced by the CV pipeline. |
+| `/pool-apply` | POST JSON | The workflow itself (an internal second run, only to dodge n8n's save-on-run-end race) | **Deleted.** Not needed once state is in SQLite. |
+| `/pool-frame?table=T1&at=…` | GET → JPEG | `<img>` on TV and phones (`photoURL`) | `GET /api/tables/{id}/frame.jpg` (latest top-down snapshot) |
+| `/pool-act?a=&t=&k=&v=` | GET | Email buttons only (check in, vote, confirm, leave; per-ticket key `k`) | `GET /act` (kept as GET: mail clients only do GET) |
+| `/pool-ask?q=&ticket=` | GET → `{ok, answer}` | `askReferee()` | Phase 6 |
+| `/pool-lookup?url=` | GET → `{ok, profile, found[], error?}` | `business.js` bar set-up auto-fill | Optional, Phase 9 (decision 5) |
+
+### 2.1 `/pool?action=…` actions (every one the UI or email can send)
+
+- **Players:** `state`, `join`, `checkin`, `leave`, `flag`, `vote`, `report`, `confirm`, `account_create`, `account_login`.
+- **Staff tablet** (all take `table`): `start_match`, `switch_turn`, `foul`, `set_group`, `end_match`, `next_match`, `undo`, `reset_table`, `staff` (`decision=uphold|overrule`).
+- **Bar app:** `venue_save`, `venue_open`, `venue_delete`, `event_save`, `event_remove`, `event_join`, `event_leave`.
+- **Camera / demo:** `shot` (event form, see 2.3), `shot_ai` (internal), `advance`, `skip`, `reset`. **`advance`, `skip` and `reset` are demo-only and must not be ported** (section 4).
+
+Common params: `ticket`, `player`, `cams`, `k`. Every call returns the full public state.
+
+### 2.2 The public-state JSON (the contract the UI depends on)
+
+Built by `publicState()` in `engine.js`. I will reproduce it field for field.
+
+```jsonc
+{ "ok": true, "error?": "…", "code?": 400, "now": 1700000000000,
+  "venue": { "name","note","address","mapsUrl","phone","website","about","hours":{"mon":{"open","close","closed"},…},
+             "tableCount","tableBrand","tableSize","cues","lat","lng","open","openedAt","eventId","setup" },
+  "rules": { "maxWins": 3, "checkinSec": 180 },
+  "tables": [ { "id":"T1","name":"Table 1","ref":true,"camera":bool,"camLive":bool,"gameType":"8-ball",
+      "status":"empty|checkin|waiting|playing|review|staff|confirm","streak":0,
+      "champ":Seat|null, "challenger":Seat|null,       // Seat = {name,rating,present,real,ticket,checkinLeft,streak}
+      "lastGame":{id,winner,loser,at}|null, "frameAt":ms|null, "practice":{…}|null, "canUndo":bool,
+      "game?": { "id","mode":"sim|manual|camera","rated","startedAt","minutes","left","status":"live|review|confirm",
+                 // camera mode adds:
+                 "gameType","lastReason","turn":"champ|challenger|null","groups":{"champ":"solids|stripes|null","challenger":…},
+                 "onTable":[1..15], "positions":{"cue":[x,y],"1":[x,y],…}   // UI units: 1000 x 500
+                 "lastShot":{"no","cuePath":[[x,y],…],"pockets":{"ball":pocketIdx},"from":positions},
+                 "shots":[last 14 Shot], "review":Review|null, "ballInHand":bool, "winner","winReason","confirm":{} } } ],
+  "queue":[ {ticket,name,gameType,refOnly,status:"waiting|called",table,eta:{min,table}|null,position} ],
+  "leaderboard":[ top 10 {pid,name,rating,w,l,matches,winRate,shots,avgShot,fouls,best,badges[]} ],
+  "recent":[6 history rows], "feed":[14 {at,kind,text}], "events":[…], "directory":[…],
+  "my":{leaderboard row + rank, of, games[8]}|null,
+  "me":{ticket,name,pid,emailOn,gameType,refOnly,status,rating,position,eta,table,side,result,texts[]}|null,
+  "account?":{name,email} }
+```
+
+Shot object: `{no, side, shooter, potted[], firstContact, scratch, fouls[], possible[], at, clip, score, grade, tip, observations, breakdown{pot,cue_ball,difficulty_bonus,foul}, confidence, needsReview, ai, note, reason, cleared?, flagged?}`.
+
+Review object: `{shotNo, side, accused, source:"ai|player", foul:{code,text,conf}, threshold, ball, clip, votes:{champ,challenger}, at, staff, ifFoul, ifClean, replay:{from,to,cuePath,pockets,highlight}}`.
+
+Table geometry the UI hard-codes (`TABLE` in `engine.js`): 1000×500 units, ball radius 11, pocket index order `[TL(0,0), TM(500,-6), TR(1000,0), BL(0,500), BM(500,506), BR(1000,500)]`. **The new backend must emit positions in these units** (1 unit ≈ 0.254 cm on a 9-ft table; the 11-unit radius matches a 5.715 cm ball).
+
+### 2.3 Wire formats the CV service replaces
+
+- `/pool-score` reply (what the camera log renders): `ok, player, score, grade, breakdown, potted_balls[], first_contact, foul_reason, observations, tip, confidence, needs_review, game{practice,shooter,keeps_turn,turn_after,reason,ball_in_hand,finished,winner,review}, apply_error`.
+- The **event form** `GET /pool?action=shot&table=T1&event={potted:[n], firstContact:n|"unknown", cueBallPotted, confidence:{firstContact}, positions, cuePath, pockets, clip}` already exists as the hook for an external vision service. It is essentially the `ShotRecord` the CV pipeline will produce, so the mapping is straightforward.
+
+---
+
+## 3. Game logic inventory (nothing may be lost)
+
+Everything below is in `engine.js` unless noted. Constants: `maxWins 3`, `checkinSec 180`, `avgGameMin {8:14, 9:11, 10:12}`, `startRating 1200`, `aiReviewBelow 0.6` (0.8 on the event path), `undoDepth 8`.
+
+| Area | Behaviour to port | New home |
+|---|---|---|
+| **Ball sets** | 8-ball = 1-15, 9-ball = 1-9, 10-ball = 1-10. `groupOf`: 8 = eight, 1-7 solids, 9-15 stripes. 8-ball rack coordinates exist; 9/10-ball start with no positions. | `rules/types.py` |
+| **Turn order** | `challenger` breaks by default; staff-started matches: the first name breaks. | `rules/engine.py` |
+| **8-ball shot** | Fouls: no ball hit, scratch, wrong first ball (not on the break). Open table: first ball may not be the 8. Own group: must hit own group first, or the 8 once cleared. Open table: first legal pot after the break sets groups (majority; tie → solids). Pot own ball with no foul → keep shooting. Foul → other player, **ball in hand**. 8 potted: legal only if group cleared and no foul; otherwise opponent wins ("too early" / "fouled on the 8"). | `rules/eight_ball.py` |
+| **9/10-ball shot** | Any pot with no foul → keep shooting. Money ball (9 or 10) potted with no foul → win. Money ball potted on a foul → **respotted**, opponent has ball in hand. Only foul checks: no-contact and scratch. | `rules/nine_ten_ball.py` |
+| **Uncertain foul** | A foul with confidence below the threshold becomes `possible`: play pauses (`status=review`), both players vote on their phones, disagreement goes to staff. Resolve → foul (turn passes, ball in hand) or clean (turn per `ifClean`). Player `flag` of the last shot opens the same review. | `rules/review.py` |
+| **Game end** | `status=confirm`; both players confirm; then `finishGame`. Manual (camera-less) tables: a player `report`s, the other `confirm`s. | `rules/engine.py` |
+| **Undo** | Snapshot (table, players, history, queue, finished counter) before each mutation, depth 8 per table; `undo` restores it, **including a finished match and its ratings**. | `rules/undo.py` |
+| **Staff actions** | `start_match` (replace game needs `force=1`), `switch_turn`, `foul`, `set_group`, `end_match`, `next_match`, `reset_table`, `staff` (uphold/overrule). | `api/actions.py` |
+| **Queue** | Join (dedupe same name+email/ticket returns the old ticket), eligibility = waiting + same game type + `refOnly` only on camera tables, call two players, 180 s check-in timer, missed turn → next name, winner stays on, **max 3 wins in a row if someone waits**, leave, ETA per ticket (earliest table free, adds avg game length). | `queue/` (Phase 8) |
+| **Ratings** | Elo, K 48 for a player's first 5 games, else 32, × `(1 + 0.05 × loser's balls left)`, ± up to 5 from average shot score. Only `rated` games count (Table 1). Replaced by Glicko-2. | `ratings/glicko2.py` (Phase 7) |
+| **Shot score** (`workflow-parts.js scoreShot`) | `pot` 55 if target potted, else close 25 / medium 12 / far 0; `cue` good 25 / ok 15 / bad 5 / scratch 0; `difficulty` easy 0 / medium 10 / hard 20 (half if the target was missed); total capped at 100; **a foul caps it at 10**. Grades: ≥85 Excellent, ≥70 Good, ≥50 Okay, else Needs work. `needs_review` = confidence < 0.6. | `scoring.py` |
+| **Leaderboard and badges** | Top 10 by rating. `sharpshooter` (best average shot, 5+ shots), `fair_play` (fewest fouls per shot, 5+ shots), `best_shot` (best ≥ 85). `my` = own row + rank + last 8 games. | `public_state.py`, `badges.py` |
+| **Bar app** | Profile validation, 7-day hours, events (CRUD, sign-up with cap), session open/close, bar directory. | `venue.py` |
+| **Accounts** | `account_create` / `account_login`, and `join` requires the hash once an account exists for that email. | `auth.py` |
+| **Messages** | Emails with action buttons (check in, vote foul/no foul, confirm result), result page after an email tap, 40-item outbox shown to the player. | `notify/` |
+| **AI text** (prompts, all "words only") | Commentator (≤32 words per shot), Ask-the-referee (rules + live board brief), bar-profile reader, shot tip. | `llm/` (Phase 6) |
+
+The score rubric took its inputs (`miss_quality`, `cue_ball_outcome`, `difficulty`) from an LLM's judgement. In the new system **these three must be computed from measured geometry**. The AI prompt defines the thresholds in words (easy = object ball within about ¼ table length of its pocket and a nearly straight cut; hard = over ½ table, a cut past about 45°, a bank/kick, or the cue ball passing close to other balls; good cue-ball position = within ¼ table of a pottable ball with a clear, nearly straight line; bad = on the cushion or blocked). I will code those definitions literally and tune the numbers on replay data. This is new code, not a copy-paste.
+
+---
+
+## 4. Problems and unclear things in the old code (your call, I will not guess)
+
+**Bugs / missing rules**
+
+1. **8 potted on the 8-ball break is lost forever.** `applyShot` skips the 8-ball win/loss check when `isBreak`, but still removes every potted ball from `onTable`. The 8 is gone, never respotted, and the game can then never end by potting the 8. Options: respot on the foot spot (my default), instant win, or re-rack. *(decision 3)*
+2. **9/10-ball has no "lowest ball first" foul.** Only no-contact and scratch are checked. Real 9/10-ball requires the lowest ball first. With measured first contact we can enforce it. *(decision 3)*
+3. **Not implemented but in your Phase 4:** no-rail foul and the break rules (e.g. 4 balls to a rail). README says "not checked by the camera: a cushion after contact, double hits, balls touched by hand". I will add no-rail as a new, switchable rule.
+4. `HOUSE_RULES` text says "Elo, K = 32" while the code uses 48/32 plus a margin factor (and `RULES.k` is unused). The AI referee currently tells players a wrong rule. The new house-rules text will be generated from config.
+
+**Security / safety (these would be dangerous on a real server)**
+
+5. **Anyone can wipe a live venue:** the Referee engine code does `if (!S || req.action === 'reset') S = seedState(...)`. `advance` and `skip` time-travel the clock. All three are demo helpers. None will be ported.
+6. **Every staff action is an unauthenticated GET with CORS `*`:** `start_match`, `end_match`, `undo`, `reset_table`, `venue_save`, `venue_delete`. Proposal: a `STAFF_PIN` in `.env`; the staff tablet/bar app asks for it once (a small UI change, decision 4). State-changing GET stays only for the signed email links.
+7. **Passwords:** the phone sends `SHA-256("loopool|email|password")` (a fast, unsalted-per-user hash), and the server stores it, so the hash *is* the password. The code comment itself says "fine for a hackathon". Proposal: send the password over HTTPS and hash it server-side with argon2/bcrypt; it touches `player.js` `hashPassword`. *(decision 4)*
+8. **`/pool-lookup` fetches any URL server-side.** Its host check blocks `localhost`, `127.`, `10.`, `192.168.`, `169.254.` but not `172.16/12`, IPv6 or DNS-rebinding: a server-side request forgery risk. If ported, it needs a proper SSRF guard.
+
+**Demo fakery mixed into production state**
+
+9. `seedState` creates fake players (Sam, Lee, Ana, …), four "sim" games that finish themselves on a timer, and fake events/bars. A **fake walk-in "Diego" is scheduled 75 s after the first real player joins** (`flags.walkIn`). None of this belongs in a real database. I will keep it only as an optional `--demo` seeder.
+
+**UI assumptions to remove**
+
+10. `app.js` detects hosting via `/\/pool-app\/?$/`, has a settings dialog that asks for an n8n base URL, and the demo mode runs `engine.js` in the browser. `camera.js` runs motion detection in the browser and uploads JPEGs. These are the parts Phase 9 rewrites.
+
+---
+
+## 5. Target architecture
+
+```
+camera / video file ──► FrameSource ──► motion gate ──► detector (YOLO) ──► tracker (ByteTrack + Kalman)
+                                                                                   │ table-cm coordinates
+                                                                                   ▼
+                       WebSocket / REST ◄── SQLite ◄── rules engine ◄── shot segmenter + physics events
+                              │                              ▲                  │ ShotRecord (JSON)
+                              ▼                              │                  ▼
+                              UI                       Glicko-2, queue      (async, optional) LLM for words only
+```
+
+- **One Python process** (FastAPI + uvicorn) on the machine next to the camera. One pipeline worker per table (thread, so OpenCV/torch don't block the event loop); results are posted to the event loop and written to SQLite in transactions. This removes the old "two requests can overwrite each other" race.
+- **Time comes from the video, not the wall clock** (frame PTS), so replay and live behave identically and tests are deterministic. The rules engine takes an injectable clock.
+- **A cheap motion gate** (frame differencing, the same idea and thresholds as the old camera page: start 0.3% of pixels, end 0.1%, still for 1.5 s) lets the detector idle at a few Hz while the table is still, and run at full rate only during a shot. This is what makes real-time feasible on modest hardware.
+- **Detection and the homography.** I recommend detecting on the **original (unwarped) frame**, then mapping box centres through the homography. Warping first stretches and blurs the far side of the table and can mangle the ball shape and numbers. This is a measured choice: Phase 2 evaluates both on the demo video and I will document the result. The demo video is now 1080p with balls ~50 px wide, so the model can run at a modest `imgsz` (640-960) on the full frame; a 640×360 camera would need `imgsz` 960-1280 or a tiled input.
+- **Ball identity** comes from the model (numbered classes if it has them, otherwise solid/stripe/8/cue plus a colour-to-number mapping from the table's `ball_set`, the same `standard`/`pink` choice the camera page has today), then from the tracker's identity constraints (≤16 balls, count only ever decreases).
+- **Pockets/rails** are defined in table coordinates (6 pocket circles, 4 rail lines) from the calibration and the table-size config.
+- **LLM boundary:** the model may only write tips/commentary/answers from numbers we hand it. It never decides fouls, pots or scores.
+
+## 6. File structure (proposed)
+
+```
+loopool/                      Python package
+  config.py                   pydantic-settings, reads .env
+  main.py                     FastAPI app factory, lifespan starts pipelines, mounts web/
+  api/        state.py actions.py ws.py frames.py act.py ask.py compat.py
+  db/         models.py session.py            SQLModel + SQLite (WAL)
+  domain/
+    rules/    types.py eight_ball.py nine_ten_ball.py engine.py review.py undo.py
+    scoring.py badges.py public_state.py venue.py auth.py
+    ratings/  glicko2.py scale.py             scale.py = display conversion layer (FargoRate-like later)
+    queue/    base.py winner_stays.py round_robin.py skill_matched.py eta.py
+  vision/
+    calibration.py geometry.py source.py detector.py tracker.py kalman.py
+    shots.py events.py spin.py pipeline.py replay.py debug_view.py
+  llm/        openrouter.py tips.py commentary.py ask.py
+  notify/     email.py templates.py
+web/                          UI (index.html, css, js split out of source/src, same look and feel)
+tests/                        unit/ (rules, glicko2, queue, events) + replay/ (video tests)
+test_videos/                  demo.mp4 + ground-truth JSON (video not committed, see decision 8)
+scripts/                      replay.py calibrate.py debug_view.py seed_demo.py
+data/                         SQLite, calibration JSON, snapshots (gitignored)
+models/                       YOLO weights (gitignored)
+pyproject.toml  .env.example  .gitignore  README.md  API.md  PLAN.md
+```
+
+## 7. What gets deleted, ported, and added
+
+**Deleted (Phase 9, after the new path works)**
+`pool-referee.n8n.json`, `source/workflow-parts.js` (n8n parts), `source/loopool-fragment.html`, `source/build.js` and the generated `index.html` (if decision 6 = split files), the browser-side motion detection and `/pool-score` upload in `camera.js`, `script.js` (scripted demo game), the in-browser `engine.js` demo path, the "connect to n8n" settings dialog, every n8n mention in README/API.md, the `/pool-apply` hop and the base64 photo stored in workflow state.
+
+**Ported**: everything in section 3, plus the UI (`head.html`, `body.html`, `player.js`, `business.js`, TV/staff code in `app.js`, the tab/"Table now"/shot-log chrome of `camera.js`).
+
+**New**: calibration, detection, tracking, shot segmentation, spin estimate, WebSocket push, SQLite persistence, Glicko-2, skill-matched queue, OpenRouter client, staff auth, `.env` handling, tests, debug view, replay mode.
+
+## 8. API contract (new backend)
+
+| Endpoint | Purpose |
+|---|---|
+| `GET /api/state?ticket=&player=` | Public state JSON from section 2.2, **same shape**. |
+| `POST /api/pool/{action}` (JSON body = the old query params) | Every action in 2.1 except the demo-only ones. Replies with the public state, **same shape**, `ok/error/code` unchanged. |
+| `GET /pool?action=…` | **Compatibility shim** (Phase 5b only) so the *current* UI works against the new backend with just a base-URL change. Removed in Phase 9 when `api()` switches to `POST /api/pool/*`. |
+| `WS /ws?ticket=&player=` | Pushes the same public-state JSON whenever something changes (replaces the 4 s / 20 s polling), plus lightweight `{type:"shot"}` events. Clients fall back to polling `GET /api/state`. |
+| `GET /api/tables/{id}/frame.jpg` | Latest top-down snapshot (replaces `/pool-frame`). |
+| `POST /api/tables/{id}/calibration`, `GET …/calibration` | Four corner points in image pixels + table size; returns the homography check overlay. |
+| `GET/POST /api/tables/{id}/camera` | Source config (device / RTSP URL / file) and start/stop; status feeds the "Watching / Shot in progress / Paused" pill. |
+| `GET /act?a=&t=&k=&v=` | Email-button actions (same keys as today). |
+| `GET /api/ask?q=&ticket=` | "Ask the referee" (Phase 6). |
+| `GET /debug/{table}` (dev only) | Live MJPEG of the debug map. |
+
+Additions (backwards compatible; the old UI ignores unknown fields): per-seat/leaderboard `rd`, `volatility`, `provisional`; per-match `winProb`; per-shot `speedCmps`, `cushions`, `spin{label,confidence}`, `firstContactConfidence`, `trajectories`. Positions stay in the 1000×500 UI units; internally everything is centimetres.
+
+## 9. Data model (SQLite via SQLModel)
+
+`venue`, `tables` (id, name, game type, `rated`, size 7/8/9 ft, calibration JSON, camera source), `players` (name, rating, rd, volatility, w, l, shot stats), `accounts`, `queue_tickets`, `games` (state JSON + status), `shots` (ShotRecord JSON, score, review fields), `rating_history`, `history`, `feed`, `events`, `event_signups`, `undo_snapshots` (per table, depth 8), `outbox`, `settings` (queue strategy, thresholds). Game state stays a JSON blob inside `games` so the rules engine can remain a pure function `(state, shot) → (state', effects)`.
+
+---
+
+## 10. Phases
+
+Every phase: unit tests + the **demo video replay** must pass; commit with a clear message; summary of results to you. Tests are written with the phase, not after. I will stop and show results at the end of each phase if you want a gate.
+
+### Phase 0 (new, small): scaffold and replay harness
+- `pyproject.toml`, venv, `.gitignore` (`.env`, `data/`, `models/`, `__pycache__`, `test_videos/*.mp4`), `.env.example` (`OPENROUTER_API_KEY`, `OPENROUTER_MODEL`, `STAFF_PIN`, `PUBLIC_BASE_URL`, `SMTP_*`, `DATABASE_URL`, `YOLO_MODEL_PATH`), pytest, ruff, a "hello" FastAPI app.
+- Move the demo video → `test_videos/demo.mp4`; `scripts/replay.py` (= `python -m loopool.vision.replay`) reads it and reports frame count, fps and duration (1920×1080, 59.94 fps, 203.6 s).
+- **Done when:** `pytest` is green and the replay test passes on the demo video.
+
+### Phase 1: table calibration (homography)
+- `vision/geometry.py`: table presets (7/8/9 ft playing-surface sizes, editable; ball diameter 5.715 cm configurable), 6 pocket circles and 4 rails in table cm.
+- `vision/calibration.py`: four clicked corners → `cv2.getPerspectiveTransform`, `warpPerspective` to a top-down image at a fixed px/cm, `pixel↔table` conversion both ways, saved per table (JSON in `data/`). Validation: reprojection check and an aspect-ratio sanity check against the table size.
+- A calibration page (click 4 corners on a frame, see the warped result and pocket overlay), styled with the existing UI tokens. **Ask-first item:** it is a new screen, so I will show you a mockup/screenshot before polishing.
+- `debug_view` v1: draws the top-down map with pockets and rails.
+- **Tests:** synthetic homography round-trip; corners of a known synthetic grid map to the right cm; replay: warped demo frame is ≥95% felt colour and the six pocket zones land on the dark pocket cups.
+
+### Phase 2: ball detection
+- **Model spike first:** find a public YOLOv11n pool-ball model (Roboflow Universe/Hugging Face), check its **classes** (numbered 1-15 vs cue/8/solid/stripe), **licence**, and how it copes with *this* video's blue felt and top-down view. Needs network access and possibly a Roboflow API key (goes in `.env`). Model path is configurable (`YOLO_MODEL_PATH`) so fine-tuned weights drop in.
+- `vision/detector.py` returns `[(class/id, centre_cm, confidence)]` per frame. Compare detect-on-raw-frame vs detect-on-warped on the demo video; document the winner.
+- A classical baseline (felt mask + circle detection) for comparison and as a fallback if the pretrained model struggles on blue felt; it can also pseudo-label frames for fine-tuning later.
+- Colour→number mapping from `ball_set` (`standard` / `pink`).
+- **Tests:** detector contract on a stub model; on the demo video, ball count at frame 0 matches a hand count that I will confirm with you; precision/recall on ~20 hand-checked frames; measured fps on this Mac.
+
+### Phase 3: tracking
+- ByteTrack via `supervision` for identities, plus a constant-velocity Kalman filter per ball (smoothed position, velocity in cm/s), short occlusion handling (arm/cue over a ball) by coasting.
+- **Technical risk to flag:** ByteTrack is IoU-based. A ball that moves more than one ball diameter between frames has **zero IoU** with its previous box. At the demo video's ~50 px balls and 60 fps that is anything faster than roughly 3.4 m/s, which a firm shot or a break easily exceeds. I will therefore gate association with the Kalman-predicted position and add ball-specific constraints (unique IDs, no new balls appearing, count never increases). I will measure ID switches on the demo video for plain ByteTrack vs the gated version and report before choosing.
+- **Tests:** synthetic tracks (straight roll, collision, short dropout); replay: ID-switch count and stationary-ball jitter below thresholds.
+
+### Phase 4: shot segmentation and physics events
+- State machine: all still → cue ball moves = SHOT START; all still for ~1.5 s = SHOT END (frame-time based). Deterministic code, no LLM.
+- Events: **first contact** (cue velocity changes sharply within ~2 radii of a ball that then moves), **pot** (a ball vanishes inside a pocket zone, not just an occlusion), **cushion hit** (normal velocity component reverses near a rail), **scratch** (cue ball potted), **no-rail foul** (after first contact, no ball touches a cushion and nothing is potted), **cue peak speed**, **spin estimate** (deflection of the post-contact cue direction against the tangent line: ≈90° stun, forward curve follow, backward draw; side-spin from rail rebound angle if feasible). Spin is labelled an *estimate* with a confidence; spin shows up as a few degrees of path deflection, so even at 1080p60 I expect low confidence on soft shots.
+- Output `ShotRecord` JSON (shooter filled in by the rules layer, potted, first ball hit, cushions, fouls, speed, spin, cue start/end, full trajectories) and a mapping to the UI shapes (`positions`, `lastShot.cuePath`, `pockets`) and to the existing event-form fields.
+- **Tests:** synthetic trajectories: a scripted straight pot, a scratch, a no-rail foul, a bank shot, a thin cut, a kick, a combination, two-ball pot, an occlusion dropout. Replay: a ground-truth file `demo.events.json` (shot times and potted balls). I will draft it from the debug video and **ask you to confirm it**, since there is no other source of truth.
+
+### Phase 5a: rules engine and scoring (pure Python)
+- Port section 3's rules to `domain/rules/*` as pure functions with the old behaviour as the baseline, then your decisions on section 4 (items 1-3) as switchable options. Port the score rubric, now fed by measured geometry (`miss_quality`, `cue_ball_outcome`, `difficulty` computed from trajectories; thresholds tuned on replay data). Foul-review thresholds (0.6) become config; low-tracking-confidence calls go to `possible`.
+- **Tests (the old code had none):** groups, open table, turn changes, ball in hand, legal/illegal 8 and 9/10, win/loss, respots, review flow, undo snapshots (including undoing a finished game), staff actions, table-driven cases written from the old code's behaviour, plus a handful of golden scenarios replayed from the old demo script (`script.js` `SHOT_SPEC`, a scripted 14-shot 8-ball game with a break, a scratch, a low-confidence shot, ball in hand and the 8) as a regression check: I run the old `engine.js` under Node to generate expected-output fixtures, then require the Python engine to match.
+
+### Phase 5b: persistence, API, WebSocket (the end-to-end path)
+- SQLite models, transactions, `public_state.py`, the REST actions, `GET /pool?action=` compat shim, WebSocket push, `frame.jpg`. Wire `pipeline → shot → rules → DB → WS`.
+- **Payoff:** the *existing* UI (with the base URL pointed at the new server) shows real shots from the replayed video: a real replay map on the TV and review screen.
+- **Tests:** API tests via FastAPI `TestClient`/WebSocket; a full replay-to-DB test on the demo video; JSON-shape tests of the public state against fixtures generated from the old `publicState`.
+
+### Phase 6: language model only for words
+- `llm/openrouter.py` (httpx, timeout, never raises into the pipeline): 1-2 short coaching tips from the ShotRecord numbers, async and cached on the shot. Same module for the **commentator** line and **Ask the referee** (house rules generated from config + live board brief), if you say yes (decision 5). Failure → the system behaves exactly as before, no tip.
+- **Tests:** mocked OpenRouter (success, timeout, garbage), "LLM down" run of the whole replay, a test asserting that no LLM output can change a foul/pot/score.
+
+### Phase 7: Glicko-2 ratings
+- `ratings/glicko2.py` (rating, RD, volatility), per game. Unit-tested against **Glickman's published worked example** (1500/200/0.06 vs 1400/30, 1550/100, 1700/300 → ≈1464.06 / 151.52 / 0.05999). Provisional while RD > 110 (Lichess convention, configurable). Win probability per match using the Glicko-2 expectation with both players' RD folded in (the plain `1/(1+10^((opp-you)/400))` shown when RD is unknown). `ratings/scale.py` = display conversion layer (identity at first; a FargoRate-like mapping can be added later).
+- Design note: Glicko-2 is defined over rating *periods*. I will apply it per game and inflate RD by idle time, documented and tested. Old Elo's margin and shot-score bonuses go away (decision to confirm: they are not part of Glicko-2).
+- Undo of a finished game must restore rating, RD and volatility.
+- Visible change: new players start at 1500/350 instead of 1200. The leaderboard/`me` shows a "provisional" marker and win probability (needs a small UI addition).
+
+### Phase 8: queue
+- `QueueStrategy` interface with `WinnerStays` (today's behaviour, 3-win cap), `RoundRobin` (FIFO pairs), `SkillMatched` (default): each round pair waiting players with the closest ratings, with a **max-wait cap** (default 15 min, configurable) after which the longest-waiting player is paired regardless. Venue setting stored in DB. ETA uses measured average game length per game type from history, not the fixed 14/11/12.
+- Show estimated wait and the next match (a small UI addition: a setting in the bar app and a line on the board).
+- **Tests:** pairing with spread ratings, the wait cap, odd player out, `refOnly` constraints, no-show (180 s) handling, ETA maths, all three strategies via the same fixtures.
+
+### Phase 9: remove n8n
+- Switch `api()` to `POST /api/pool/*` + WebSocket, add the staff PIN prompt, same-origin hosting (drop the base URL dialog and demo mode), replace `camera.js`'s upload logic with the new camera setup/status screen (source picker, calibration entry, live "Watching / Shot in progress / Paused" pill from the backend), email via SMTP (if kept), optional bar-profile lookup with an SSRF guard.
+- Delete everything in section 7's "Deleted" list; rewrite README and API.md for the new system (rules, endpoints, setup, calibration, replay, debug view). Update screenshots only if you want them refreshed.
+- **Done when:** `grep -ri n8n` finds nothing outside git history and the changelog, the demo video replay drives the real UI end to end, and the full test suite is green.
+
+## 11. Testing strategy
+
+- **Unit:** rules, scoring, Glicko-2, queue, geometry/homography, tracker on synthetic tracks, event detection on scripted trajectories (straight shot, scratch, no-rail foul, bank, kick, combination, occlusion).
+- **Replay mode (no live camera):** `python -m loopool.vision.replay test_videos/demo.mp4 --table T1 --out out/` runs the whole pipeline on a file, deterministically from frame timestamps, and writes the event list plus a debug video. `pytest -m replay` runs the demo video through whichever phases exist so far; each phase tightens its assertions. Tests **skip with a clear message** if the video is missing.
+- **Debug view:** a side-by-side video (raw frame | top-down map) with ball IDs, velocity arrows, trails, pocket/rail zones and an event timeline, rendered by `scripts/debug_view.py`; later a live `/debug/{table}` MJPEG. I use it to check the results visually and you can too.
+- **Ground truth for the demo video** is produced by hand-review of the debug video and **confirmed by you** (decision 8 area): there is nothing else to measure accuracy against.
+
+## 12. Risks
+
+1. **Resolution:** the demo video is now 1080p (balls ~50 px), which removes most of the original small-ball risk, but a cheaper 720p/480p camera at the venue would bring it back. Numbered-ball recognition from a pretrained model may not work; the colour-mapping fallback and `ball_set` handle the common case, and a fine-tune on our own frames is the long-term fix.
+2. **Pretrained model vs. blue felt and a top-down view** (most public pool models are trained on green felt): Phase 2's spike answers this before we depend on it.
+3. **30 fps and fast balls:** break shots move far between frames; spin estimation will be coarse. I will report measured confidence honestly instead of dressing it up.
+4. **Licence:** Ultralytics YOLO is **AGPL-3.0** (commercial use needs their enterprise licence). Worth a conscious decision before this ships as a product; swappable behind `detector.py`.
+5. **Real-time performance** on the venue machine is unknown; the motion gate is the mitigation and Phase 2 measures fps here.
+6. **Rule fidelity:** the real game has many house variations (call shot, push-out, 3-foul loss, break rules); I only implement what the old code did plus your listed fouls.
+
+## 13. Decisions I need from you, defaults, and dependencies
+
+### Decisions (I will not start Phase 0 until you answer)
+
+1. **Camera input.** (a) The backend reads the camera itself (USB webcam, RTSP/IP camera, or a file): simplest and best for "a machine next to the camera". (b) Also keep the browser camera page pushing frames over a WebSocket so a *phone* can be the camera. **Recommend (a) now, (b) only if you need phones.** Do you?
+2. **In-browser demo** (`index.html` on made-up data; README links a hosted copy). Drop it and offer `scripts/seed_demo.py` plus a replayed video instead (**recommended**: avoids keeping a second rules engine in JS), or keep a frozen copy of the old page?
+3. **Rules choices:** (i) 8 potted on the break: respot (**default**), win, or re-rack? (ii) add the 9/10-ball "lowest ball first" foul? (**default: on**) (iii) no-rail foul on by default? (**default: on**, since your Phase 4 detects it).
+4. **Security changes to the UI/API:** (i) a `STAFF_PIN` in `.env` for staff and bar-app actions (**recommended**); (ii) server-side password hashing (send the password over HTTPS) instead of the phone-side SHA-256 (**recommended**). Both are small JS changes in `player.js`/`app.js`/`business.js`, no visual change besides a PIN prompt.
+5. **n8n features outside your brief** (each one is deleted with n8n unless ported): email notifications (Gmail → SMTP, optional, same "no email if not configured" behaviour), AI commentator, "Ask the referee" (**both recommended with Phase 6**), bar-profile auto-fill (port with an SSRF guard, or drop?).
+6. **UI delivery:** split `index.html` into `web/index.html` + `web/*.css` + `web/*.js` and **drop the Node build** (**recommended**; pure mechanical refactor, no design change), or keep `build.js`?
+7. **Dependencies** (you asked to be asked about big ones): `fastapi`, `uvicorn`, `sqlmodel`, `pydantic-settings`, `httpx`, `numpy`, `scipy`, `opencv-python`, `supervision`, `pytest`, `ruff`; **big: `ultralytics` (pulls in PyTorch, several hundred MB)**; optional: `aiosmtplib`, `argon2-cffi`. I'd add the small ones in Phase 0 and `ultralytics`/`supervision` only at Phase 2 after your OK. This machine has Python 3.13 and none of these installed; I'd use a project venv (3.11-3.12 if you have them, because PyTorch wheels are safest there).
+8. **`demo-video` and git:** the README says the test footage came from public YouTube videos "not included here". I will move it to `test_videos/demo.mp4` as asked, but **recommend git-ignoring it** unless you own the rights to redistribute it (tests skip if it is absent). OK? Also: will you confirm the shot list I draft as its ground truth (Phase 4)?
+
+### Defaults I will assume unless you object
+
+- Python venv + `pyproject.toml`, SQLite in WAL mode, `create_all` plus a schema-version row (no Alembic yet), `ruff` for lint.
+- Tables keep today's rated flag (Table 1 only) but it becomes a per-table setting.
+- Positions in the API stay in 1000×500 UI units, everything internal in cm; **table size defaults** (surface, cushion to cushion): 7 ft 193×96.5 cm, 8 ft 224×112 cm, 9 ft 254×127 cm, all editable.
+- Table `ball_set` choices `standard` / `pink` are kept.
+- One pipeline per table, per-table calibration and camera source, up to the 4 tables the UI shows.
+- Glicko-2: start 1500 / RD 350 / σ 0.06, τ 0.5, provisional while RD > 110.
+- Skill-matched queue is the default strategy once Phase 8 lands; `winner_stays` and `round_robin` stay selectable.
+- Until Phase 9, the existing UI keeps working against the new backend through the compat shim, so you can see real results early.
+
+---
+
+**I'm stopping here. Nothing else will be written until you approve this plan and answer the section 13 decisions (or tell me to use my recommended defaults for all of them).**
