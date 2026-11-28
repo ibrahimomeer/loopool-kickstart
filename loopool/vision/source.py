@@ -46,6 +46,39 @@ class FrameSource(Protocol):
     def close(self) -> None: ...
 
 
+@dataclass(frozen=True)
+class SourceSpec:
+    """Where a table's pictures come from. Phase 1 has only recorded files; device / RTSP arrive in Phase 9."""
+
+    kind: str  # "file"
+    path: str = ""
+
+    def __post_init__(self) -> None:
+        if self.kind != "file":
+            raise ValueError(f"unsupported source kind {self.kind!r} (only 'file' for now)")
+        if not self.path:
+            raise ValueError("a file source needs a path")
+
+    def to_dict(self) -> dict:
+        return {"kind": self.kind, "path": self.path}
+
+    @classmethod
+    def from_dict(cls, d: dict) -> SourceSpec:
+        return cls(kind=str(d.get("kind", "")), path=str(d.get("path", "")))
+
+
+def open_source(spec: SourceSpec, **kw) -> VideoFileSource:
+    return VideoFileSource(spec.path, **kw)
+
+
+def read_frame_at(path: str | Path, t_s: float) -> Frame:
+    """One frame of a recording at (about) `t_s` seconds. Raises ValueError if the time is past the end."""
+    with VideoFileSource(path, start_s=max(0.0, t_s)) as src:
+        for frame in src.frames():
+            return frame
+    raise ValueError(f"no frame at t={t_s:.2f}s (the video is shorter than that)")
+
+
 class VideoFileSource:
     """Reads a video file frame by frame.
 

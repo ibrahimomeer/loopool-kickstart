@@ -17,3 +17,24 @@ cp .env.example .env                # fill in only what you need; .env is git-ig
 | Run the server | `.venv/bin/uvicorn loopool.main:app --reload` |
 
 Replay tests need `test_videos/demo.mp4` (not committed, see [test_videos/README.md](test_videos/README.md)); they skip with a message when it is missing.
+
+## Calibrating a table (Phase 1)
+
+```bash
+.venv/bin/uvicorn loopool.main:app --port 8000      # then open http://localhost:8000/calibrate?table=T1
+```
+
+1. Enter a video file under `test_videos/` (or `data/`) and press **Use this video**.
+2. Slide to a moment when nothing is over the table, click the four corners of the playing surface (where the inner cushion edges meet), drag to adjust. The top-down check shows what the pipeline will see.
+3. **Save calibration** writes `data/calibration/T1.json`. Set `STAFF_PIN` in `.env` to require a PIN for saving.
+
+The demo video's calibration is committed as `test_videos/demo.calibration.json` (7 ft table, 193 x 96.5 cm).
+
+Draw the calibration over a video, without the server:
+
+```bash
+.venv/bin/python -m loopool.vision.debug_view test_videos/demo.mp4 \
+    --calibration test_videos/demo.calibration.json --t 30 --t 120 --out out/        # PNGs
+.venv/bin/python -m loopool.vision.debug_view test_videos/demo.mp4 \
+    --calibration test_videos/demo.calibration.json --video out/debug.mp4 --step 6    # side-by-side video
+```
