@@ -1,0 +1,305 @@
+{
+ "about": "Hand-verified by looking at detector overlays; positions are the detector's, accepted where the circle sat on the ball. Please re-check with the debug view.",
+ "frames": [
+  {
+   "t": 0,
+   "balls": [
+    {
+     "x_cm": 27.6,
+     "y_cm": 59.5
+    },
+    {
+     "x_cm": 27.7,
+     "y_cm": 53.9
+    },
+    {
+     "x_cm": 27.7,
+     "y_cm": 48.2
+    },
+    {
+     "x_cm": 27.8,
+     "y_cm": 42.5
+    },
+    {
+     "x_cm": 27.8,
+     "y_cm": 36.9
+    },
+    {
+     "x_cm": 32.7,
+     "y_cm": 56.7
+    },
+    {
+     "x_cm": 32.7,
+     "y_cm": 51.0
+    },
+    {
+     "x_cm": 32.7,
+     "y_cm": 45.4
+    },
+    {
+     "x_cm": 32.8,
+     "y_cm": 39.7
+    },
+    {
+     "x_cm": 37.7,
+     "y_cm": 53.9
+    },
+    {
+     "x_cm": 37.7,
+     "y_cm": 48.2
+    },
+    {
+     "x_cm": 37.7,
+     "y_cm": 42.6
+    },
+    {
+     "x_cm": 42.7,
+     "y_cm": 51.1
+    },
+    {
+     "x_cm": 42.7,
+     "y_cm": 45.4
+    },
+    {
+     "x_cm": 47.7,
+     "y_cm": 48.3
+    },
+    {
+     "x_cm": 147.7,
+     "y_cm": 88.3
+    }
+   ],
+   "note": "racked table (15 balls) + the cue ball"
+  },
+  {
+   "t": 30,
+   "balls": [
+    {
+     "x_cm": 4.4,
+     "y_cm": 90.9
+    },
+    {
+     "x_cm": 9.8,
+     "y_cm": 80.3
+    },
+    {
+     "x_cm": 25.2,
+     "y_cm": 39.1
+    },
+    {
+     "x_cm": 33.3,
+     "y_cm": 13.0
+    },
+    {
+     "x_cm": 43.3,
+     "y_cm": 37.9
+    },
+    {
+     "x_cm": 49.3,
+     "y_cm": 81.0
+    },
+    {
+     "x_cm": 65.4,
+     "y_cm": 34.8
+    },
+    {
+     "x_cm": 72.4,
+     "y_cm": 89.3
+    },
+    {
+     "x_cm": 92.2,
+     "y_cm": 79.7
+    },
+    {
+     "x_cm": 98.5,
+     "y_cm": 93.5
+    },
+    {
+     "x_cm": 117.4,
+     "y_cm": 56.6
+    },
+    {
+     "x_cm": 149.7,
+     "y_cm": 5.3
+    },
+    {
+     "x_cm": 156.9,
+     "y_cm": 56.4
+    },
+    {
+     "x_cm": 169.0,
+     "y_cm": 15.9
+    },
+    {
+     "x_cm": 172.7,
+     "y_cm": 48.8
+    },
+    {
+     "x_cm": 190.0,
+     "y_cm": 45.9
+    }
+   ],
+   "note": "all 16 balls on the cloth; two more balls sit on the wooden rail and are not on the playing surface"
+  },
+  {
+   "t": 90,
+   "balls": [
+    {
+     "x_cm": 12.6,
+     "y_cm": 91.0,
+     "kind": "solid"
+    },
+    {
+     "x_cm": 33.3,
+     "y_cm": 13.0,
+     "kind": "solid"
+    },
+    {
+     "x_cm": 43.3,
+     "y_cm": 37.9,
+     "kind": "stripe"
+    },
+    {
+     "x_cm": 44.2,
+     "y_cm": 64.3,
+     "kind": "stripe"
+    },
+    {
+     "x_cm": 49.3,
+     "y_cm": 81.0,
+     "kind": "stripe"
+    },
+    {
+     "x_cm": 72.3,
+     "y_cm": 89.2,
+     "kind": "stripe"
+    },
+    {
+     "x_cm": 92.2,
+     "y_cm": 79.7,
+     "kind": "solid"
+    },
+    {
+     "x_cm": 98.6,
+     "y_cm": 93.5,
+     "kind": "eight"
+    },
+    {
+     "x_cm": 117.4,
+     "y_cm": 56.6,
+     "kind": "solid"
+    },
+    {
+     "x_cm": 149.7,
+     "y_cm": 5.4,
+     "kind": "solid"
+    },
+    {
+     "x_cm": 156.8,
+     "y_cm": 56.4,
+     "kind": "stripe"
+    },
+    {
+     "x_cm": 165.0,
+     "y_cm": 29.4,
+     "kind": "cue"
+    },
+    {
+     "x_cm": 172.7,
+     "y_cm": 48.8,
+     "kind": "solid"
+    },
+    {
+     "x_cm": 189.8,
+     "y_cm": 45.9,
+     "kind": "stripe"
+    }
+   ],
+   "note": "14 balls; kinds checked by eye (the rail ball at x=189.8 is a stripe)"
+  },
+  {
+   "t": 150,
+   "balls": [
+    {
+     "x_cm": 12.6,
+     "y_cm": 91.0
+    },
+    {
+     "x_cm": 33.2,
+     "y_cm": 12.9
+    },
+    {
+     "x_cm": 43.3,
+     "y_cm": 37.8
+    },
+    {
+     "x_cm": 44.3,
+     "y_cm": 64.3
+    },
+    {
+     "x_cm": 49.3,
+     "y_cm": 80.9
+    },
+    {
+     "x_cm": 72.3,
+     "y_cm": 89.2
+    },
+    {
+     "x_cm": 98.5,
+     "y_cm": 93.4
+    },
+    {
+     "x_cm": 135.3,
+     "y_cm": 28.3
+    },
+    {
+     "x_cm": 149.8,
+     "y_cm": 5.4
+    },
+    {
+     "x_cm": 156.8,
+     "y_cm": 56.4
+    }
+   ],
+   "note": "10 clearly visible balls; the player's arm and cue cover the table's right side and hide one more ball (not listed)"
+  },
+  {
+   "t": 190,
+   "balls": [
+    {
+     "x_cm": 43.3,
+     "y_cm": 37.8
+    },
+    {
+     "x_cm": 44.4,
+     "y_cm": 64.3
+    },
+    {
+     "x_cm": 49.3,
+     "y_cm": 80.9
+    },
+    {
+     "x_cm": 72.3,
+     "y_cm": 89.2
+    },
+    {
+     "x_cm": 98.6,
+     "y_cm": 93.4
+    },
+    {
+     "x_cm": 130.6,
+     "y_cm": 4.9
+    },
+    {
+     "x_cm": 156.8,
+     "y_cm": 56.4
+    },
+    {
+     "x_cm": 189.8,
+     "y_cm": 45.8
+    }
+   ],
+   "note": "8 balls on the cloth; one more sits on the wooden rail"
+  }
+ ]
+}

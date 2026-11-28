@@ -38,3 +38,21 @@ Draw the calibration over a video, without the server:
 .venv/bin/python -m loopool.vision.debug_view test_videos/demo.mp4 \
     --calibration test_videos/demo.calibration.json --video out/debug.mp4 --step 6    # side-by-side video
 ```
+
+## Ball detection (Phase 2)
+
+```bash
+# draw detections (circles + identity labels + the top-down map) over the demo video
+.venv/bin/python -m loopool.vision.debug_view test_videos/demo.mp4 \
+    --calibration test_videos/demo.calibration.json --detect classical --t 30 --t 150 --out out/
+
+# score a detector against hand-verified frames (test_videos/demo.balls.json)
+.venv/bin/python -m loopool.vision.evaluate test_videos/demo.mp4 \
+    --calibration test_videos/demo.calibration.json --truth test_videos/demo.balls.json --detector classical
+.venv/bin/python -m loopool.vision.evaluate ... --detector yolo --weights models/my-weights.pt --imgsz 1280 --conf 0.1
+```
+
+- `DETECTOR=classical` (default, no model needed) or `yolo` with `YOLO_MODEL_PATH`; `BALL_SET=standard|pink`.
+- **Never load `.pt` weights from a source you don't trust: they are pickles and can run code.** `YoloDetector`
+  scans every `.pt` first and refuses unsafe ones. To check a file yourself: `.venv/bin/python -I -m loopool.vision.weights path/to/model.pt`.
+- Put downloaded weights in their own folder under `models/` (git-ignored).

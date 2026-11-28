@@ -7,6 +7,8 @@ redistribute. Tests that need a video **skip with a message** when it is missing
 | File | What it is |
 |---|---|
 | `demo.mp4` | The demo video. Static overhead camera, blue felt, all six pockets in view. 1920x1080, 59.94 fps, 203.6 s, with an AAC audio track. |
+| `demo.calibration.json` | The demo table's calibration (7 ft, corners fitted to the cushion edges). Tracked in git. |
+| `demo.balls.json` | Hand-verified balls at t = 0, 30, 90, 150, 190 s (counts checked by eye; kinds checked at t=90). A draft: please re-check it with the debug view. Tracked in git. |
 | `demo.events.json` | Ground truth for `demo.mp4` (shot times, potted balls). Added in Phase 4 after you confirm it. Tracked in git. |
 
 Put new clips here as `<name>.mp4` and add `<name>.events.json` next to them.

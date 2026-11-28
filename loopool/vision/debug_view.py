@@ -20,6 +20,7 @@ import cv2
 import numpy as np
 
 from .calibration import Calibration
+from .detector import Detection, make_detector
 from .source import VideoFileSource, read_frame_at
 
 # BGR colours, from the app's design tokens (brass, good green, foul red, blue)
@@ -31,6 +32,39 @@ BRASS, GOOD, FOUL, BLUE, CHALK = (
     (233, 239, 236),
 )
 FELT, RAIL_BG = (78, 96, 52), (40, 50, 44)
+# one colour per way a ball was found, so a glance shows how much to trust it
+SOURCE_COLOURS = {
+    "blob": (0, 220, 0), "rack": (255, 200, 0), "split": (0, 200, 255), "kmeans": (0, 140, 255),
+    "smear": (255, 0, 255), "yolo": (255, 255, 0), "occluder": (60, 60, 255),
+}  # fmt: skip
+
+
+def _label_text(d: Detection) -> str:
+    return d.label.name if d.label else ("hand?" if d.kind == "occluder" else "?")
+
+
+def draw_detections(image: np.ndarray, detections: list[Detection]) -> None:
+    """Circles and identity labels on the camera frame (in place)."""
+    scale = image.shape[1] / 1920
+    for d in detections:
+        col = SOURCE_COLOURS.get(d.source, (255, 255, 255))
+        r = int(max(4, d.radius_px))
+        if d.kind == "occluder":
+            cv2.circle(
+                image, (round(d.x_px), round(d.y_px)), int(r * 2.2), col, max(2, int(3 * scale)), cv2.LINE_AA
+            )
+        else:
+            cv2.circle(image, (round(d.x_px), round(d.y_px)), r, col, max(2, int(3 * scale)), cv2.LINE_AA)
+        cv2.putText(
+            image,
+            _label_text(d),
+            (round(d.x_px) - r, round(d.y_px) - r - 8),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.9 * scale + 0.3,
+            col,
+            2,
+            cv2.LINE_AA,
+        )
 
 
 def _poly(img: np.ndarray, pts: np.ndarray, color: tuple, thickness: int = 2, closed: bool = False) -> None:
@@ -39,7 +73,9 @@ def _poly(img: np.ndarray, pts: np.ndarray, color: tuple, thickness: int = 2, cl
     )
 
 
-def draw_overlay(image: np.ndarray, cal: Calibration) -> np.ndarray:
+def draw_overlay(
+    image: np.ndarray, cal: Calibration, detections: list[Detection] | None = None
+) -> np.ndarray:
     """The camera frame with the table outline, ball-centre limit, rails and pocket zones drawn on it."""
     cal = cal.scaled_to((image.shape[1], image.shape[0]))
     out = image.copy()
@@ -71,6 +107,8 @@ def draw_overlay(image: np.ndarray, cal: Calibration) -> np.ndarray:
             2,
             cv2.LINE_AA,
         )
+    if detections:
+        draw_detections(out, detections)
     return out
 
 
@@ -84,8 +122,10 @@ class TopDownView:
     def p(self, x_cm: float, y_cm: float) -> tuple[int, int]:
         return round((x_cm + self.m) * self.s), round((y_cm + self.m) * self.s)
 
-    def canvas(self, frame: np.ndarray | None = None) -> np.ndarray:
-        """A fresh canvas: the warped frame if given, otherwise a plain felt-coloured table."""
+    def canvas(
+        self, frame: np.ndarray | None = None, detections: list[Detection] | None = None
+    ) -> np.ndarray:
+        """A fresh canvas: the warped frame if given, otherwise a plain felt-coloured table. Balls drawn in cm."""
         t, cal = self.cal.table, self.cal
         if frame is not None:
             img = cal.scaled_to((frame.shape[1], frame.shape[0])).warp(frame, self.s, self.m)
@@ -93,7 +133,19 @@ class TopDownView:
             img = np.full((self.size[1], self.size[0], 3), RAIL_BG, np.uint8)
             cv2.rectangle(img, self.p(0, 0), self.p(t.length, t.width), FELT, -1)
         self.draw_geometry(img)
+        for d in detections or []:
+            self.draw_ball(img, d)
         return img
+
+    def draw_ball(self, img: np.ndarray, d: Detection) -> None:
+        col = SOURCE_COLOURS.get(d.source, (255, 255, 255))
+        cx, cy = self.p(d.x_cm, d.y_cm)
+        r = round(self.cal.table.ball_radius * self.s * (2.2 if d.kind == "occluder" else 1.0))
+        cv2.circle(img, (cx, cy), r, col, 2, cv2.LINE_AA)
+        cv2.circle(img, (cx, cy), 2, col, -1, cv2.LINE_AA)
+        cv2.putText(
+            img, _label_text(d), (cx - r, cy - r - 4), cv2.FONT_HERSHEY_SIMPLEX, 0.5, col, 1, cv2.LINE_AA
+        )
 
     def draw_geometry(self, img: np.ndarray) -> None:
         t = self.cal.table
@@ -141,14 +193,21 @@ class TopDownView:
             )
 
 
-def side_by_side(frame: np.ndarray, cal: Calibration, *, height: int = 540, label: str = "") -> np.ndarray:
+def side_by_side(
+    frame: np.ndarray,
+    cal: Calibration,
+    *,
+    height: int = 540,
+    label: str = "",
+    detections: list[Detection] | None = None,
+) -> np.ndarray:
     """Overlay on the camera frame (left) next to the top-down map (right), both `height` px tall."""
-    left = draw_overlay(frame, cal)
+    left = draw_overlay(frame, cal, detections)
     left = cv2.resize(
         left, (round(left.shape[1] * height / left.shape[0]), height), interpolation=cv2.INTER_AREA
     )
     view = TopDownView(cal, px_per_cm=6.0)
-    right = view.canvas(frame)
+    right = view.canvas(frame, detections)
     right = cv2.resize(
         right, (round(right.shape[1] * height / right.shape[0]), height), interpolation=cv2.INTER_AREA
     )
@@ -175,14 +234,32 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--start", type=float, default=0.0)
     ap.add_argument("--end", type=float, default=None)
     ap.add_argument("--height", type=int, default=540)
+    ap.add_argument(
+        "--detect", choices=["none", "classical", "yolo"], default="none", help="also draw ball detections"
+    )
+    ap.add_argument("--weights", type=Path, help="YOLO weights for --detect yolo")
+    ap.add_argument("--ball-set", default="standard", choices=["standard", "pink"])
     args = ap.parse_args(argv)
     try:
         cal = Calibration.load(args.calibration)
         args.out.mkdir(parents=True, exist_ok=True)
+        det = None
+        if args.detect != "none":
+            det = make_detector(
+                args.detect,
+                **({"weights": args.weights} if args.detect == "yolo" else {}),
+                ball_set=args.ball_set,
+            )
+
+        def draw(img: np.ndarray, label: str) -> np.ndarray:
+            return side_by_side(
+                img, cal, height=args.height, label=label, detections=det.detect(img, cal) if det else None
+            )
+
         for t in args.t:
             f = read_frame_at(args.video, t)
             path = args.out / f"debug_t{t:07.2f}.png"
-            cv2.imwrite(str(path), side_by_side(f.image, cal, height=args.height, label=f"t={f.t:.2f}s"))
+            cv2.imwrite(str(path), draw(f.image, f"t={f.t:.2f}s"))
             print(path)
         if args.video_out:
             args.video_out.parent.mkdir(parents=True, exist_ok=True)
@@ -190,7 +267,7 @@ def main(argv: list[str] | None = None) -> int:
             with VideoFileSource(args.video, step=args.step, start_s=args.start, end_s=args.end) as src:
                 fps = src.info.fps / args.step
                 for f in src.frames():
-                    img = side_by_side(f.image, cal, height=args.height, label=f"t={f.t:.2f}s")
+                    img = draw(f.image, f"t={f.t:.2f}s")
                     if writer is None:
                         writer = cv2.VideoWriter(
                             str(args.video_out),

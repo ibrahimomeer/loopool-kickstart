@@ -17,6 +17,8 @@ dependencies = [
     "numpy>=1.26",
     "scipy>=1.13",
     "opencv-python>=4.9",
+    "ultralytics>=8.3",      # YOLO (pulls in PyTorch); AGPL-3.0, see PLAN.md risks
+    "supervision>=0.25",     # ByteTrack and detection utilities
 ]
 
 [project.optional-dependencies]

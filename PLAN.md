@@ -167,7 +167,7 @@ camera / video file ──► FrameSource ──► motion gate ──► detect
 - **One Python process** (FastAPI + uvicorn) on the machine next to the camera. One pipeline worker per table (thread, so OpenCV/torch don't block the event loop); results are posted to the event loop and written to SQLite in transactions. This removes the old "two requests can overwrite each other" race.
 - **Time comes from the video, not the wall clock** (frame PTS), so replay and live behave identically and tests are deterministic. The rules engine takes an injectable clock.
 - **A cheap motion gate** (frame differencing, the same idea and thresholds as the old camera page: start 0.3% of pixels, end 0.1%, still for 1.5 s) lets the detector idle at a few Hz while the table is still, and run at full rate only during a shot. This is what makes real-time feasible on modest hardware.
-- **Detection and the homography.** I recommend detecting on the **original (unwarped) frame**, then mapping box centres through the homography. Warping first stretches and blurs the far side of the table and can mangle the ball shape and numbers. This is a measured choice: Phase 2 evaluates both on the demo video and I will document the result. The demo video is now 1080p with balls ~50 px wide, so the model can run at a modest `imgsz` (640-960) on the full frame; a 640×360 camera would need `imgsz` 960-1280 or a tiled input.
+- **Detection and the homography.** I recommend detecting on the **original (unwarped) frame**, then mapping box centres through the homography. Warping first stretches and blurs the far side of the table and can mangle the ball shape and numbers. This was measured in Phase 2 (see its results): for YOLO the two are equivalent in recall and the warped view is ~0.1 cm more accurate in position; the classical detector uses the raw frame. The demo video is now 1080p with balls ~50 px wide, so the model can run at a modest `imgsz` (640-960) on the full frame; a 640×360 camera would need `imgsz` 960-1280 or a tiled input.
 - **Ball identity** comes from the model (numbered classes if it has them, otherwise solid/stripe/8/cue plus a colour-to-number mapping from the table's `ball_set`, the same `standard`/`pink` choice the camera page has today), then from the tracker's identity constraints (≤16 balls, count only ever decreases).
 - **Pockets/rails** are defined in table coordinates (6 pocket circles, 4 rail lines) from the calibration and the table-size config.
 - **LLM boundary:** the model may only write tips/commentary/answers from numbers we hand it. It never decides fouls, pots or scores.
@@ -256,7 +256,32 @@ Original scope:
 - `debug_view` v1: draws the top-down map with pockets and rails.
 - **Tests:** synthetic homography round-trip; corners of a known synthetic grid map to the right cm; replay: warped demo frame is ≥95% felt colour and the six pocket zones land on the dark pocket cups.
 
-### Phase 2: ball detection
+### Phase 2: ball detection — DONE
+
+**Result: the downloaded pretrained model is not good enough, so the default detector is a calibration-aware classical one that needs no model.** The detectors sit behind one interface (`loopool/vision/detector.py`), so fine-tuned YOLO weights drop in via `DETECTOR=yolo` + `YOLO_MODEL_PATH`.
+
+| Detector (5 hand-verified frames, 64 balls; `python -m loopool.vision.evaluate`) | Recall | Precision | Position error |
+|---|---|---|---|
+| **Classical** (default; ~25-45 ms/frame on CPU) | **100%**\* | **100%**\* | ~0.04 cm\* |
+| Binssin/PoolBall YOLOv8n, best setting (imgsz 1280, conf 0.10) | 56% | 97-100% | 0.27-0.38 cm |
+
+\*Circular for positions: the ground-truth positions were taken from this detector's own output after I checked every overlay by eye. What it independently confirms is that the *counts* are right and there are no phantom balls. The solid/stripe/cue/eight kinds at t=90 were checked separately by eye: **13 of 14 correct**.
+
+What happened with the model you approved: `Binssin/PoolBall` (6.2 MB, MIT per its card, scanned clean, HF scan clean) is a **single-class** detector ("ball"), so it never knows the cue ball from the 8. On this blue felt and top-down view it finds the cue ball and light-coloured balls but misses nearly all dark and saturated ones (blue, red, green, purple, the 8) and reports both side-pocket cups as balls (the cloth filter removes those). Raw frame vs warped top-down made no difference to recall (52-56% either way); the warped view was a hair more accurate in position (0.28 vs 0.38 cm), so `YoloDetector` defaults to the top-down view. The classical detector runs on the raw frame by design (identity needs full-resolution pixels).
+
+How the classical detector works: felt colour = median of the calibrated surface, so any felt colour works; non-felt pixels are balls; ball size in pixels comes from the calibration; the pocket cups (large, very dark regions) and felt-coloured cushion cloth are masked out; a rack (15/10/9 balls on a lattice) is resolved by fitting the rack template; small touching clusters are split with distance-transform peaks; a motion-smeared fast ball stays one ball; a blob far bigger than a ball that is not a rack is reported as an `occluder` (the player's arm, hand or cue). Identity (`ballid.py`) is cue / 8 / solid / stripe + number from white fraction and dominant colour via the table's colour set.
+
+**Known limits, handled in later phases (not hidden):**
+- **Solid vs stripe from one frame is a guess when little white shows.** A solid's number disc at the rim and a stripe's white cap at the rim look alike (white 0.12 vs 0.17 in the demo). Those calls carry low confidence. Phase 3 fuses calls over time (a ball that ever shows a clear white band is a stripe).
+- **A stripe pressed against a cushion that shows mostly its white cap reads as the cue ball** (the one miss at t=90). Phase 3 uses "exactly one cue ball" and "the cue ball is the one that moves first".
+- **Balls merged with an arm or hand are lost for that frame** (the rail ball at t=150); the tracker coasts through it.
+- **Balls resting in a pocket mouth are real** (the 8 rests at the bottom side pocket for the whole video) and are detected; only a ball that *vanishes* there is potted (Phase 4).
+- **Balls on the wooden rail** (two in this video) are outside the playing surface and ignored. Phase 4 should treat a ball that leaves the cloth without entering a pocket as "off the table".
+- Hand-labelled ground truth is only 5 frames; `demo.balls.json` is a draft for you to check with the debug view (`--detect classical`).
+
+Safety: the model download was a PyTorch pickle, so I added a **default-deny static scanner** (`vision/weights.py`) that reads a `.pt`'s imports without running anything. `YoloDetector` runs it before loading any `.pt` and refuses unsafe files. The Binssin file passes (23 benign imports). Ultralytics analytics are switched off (`settings sync=False`).
+
+Original scope:
 - **Model spike first:** find a public YOLOv11n pool-ball model (Roboflow Universe/Hugging Face), check its **classes** (numbered 1-15 vs cue/8/solid/stripe), **licence**, and how it copes with *this* video's blue felt and top-down view. Needs network access and possibly a Roboflow API key (goes in `.env`). Model path is configurable (`YOLO_MODEL_PATH`) so fine-tuned weights drop in.
 - `vision/detector.py` returns `[(class/id, centre_cm, confidence)]` per frame. Compare detect-on-raw-frame vs detect-on-warped on the demo video; document the winner.
 - A classical baseline (felt mask + circle detection) for comparison and as a fallback if the pretrained model struggles on blue felt; it can also pseudo-label frames for fine-tuning later.

@@ -33,7 +33,9 @@ class Settings(BaseSettings):
     data_dir: Path = Path("data")
 
     # Vision
+    detector: str = "classical"  # "classical" (no model needed) or "yolo" (uses yolo_model_path)
     yolo_model_path: Path = Path("models/pool-balls.pt")
+    ball_set: str = "standard"  # which colours are which numbers: "standard" or "pink" (see vision/ballid.py)
 
     # Email (optional: an empty smtp_host means no emails are sent)
     smtp_host: str = ""

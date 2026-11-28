@@ -30,3 +30,10 @@ def test_settings_read_the_environment(monkeypatch):
     s = Settings(_env_file=None)
     assert s.llm_enabled and s.email_enabled
     assert str(s.yolo_model_path) == "models/custom.pt"
+
+
+def test_vision_settings_defaults(monkeypatch):
+    for k in ("DETECTOR", "BALL_SET"):
+        monkeypatch.delenv(k, raising=False)
+    s = Settings(_env_file=None)
+    assert s.detector == "classical" and s.ball_set == "standard"
