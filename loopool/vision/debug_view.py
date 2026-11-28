@@ -22,6 +22,7 @@ import numpy as np
 from .calibration import Calibration
 from .detector import Detection, make_detector
 from .source import VideoFileSource, read_frame_at
+from .tracker import TrackedBall
 
 # BGR colours, from the app's design tokens (brass, good green, foul red, blue)
 BRASS, GOOD, FOUL, BLUE, CHALK = (
@@ -74,7 +75,11 @@ def _poly(img: np.ndarray, pts: np.ndarray, color: tuple, thickness: int = 2, cl
 
 
 def draw_overlay(
-    image: np.ndarray, cal: Calibration, detections: list[Detection] | None = None
+    image: np.ndarray,
+    cal: Calibration,
+    detections: list[Detection] | None = None,
+    tracks: list[TrackedBall] | None = None,
+    trails: dict[int, list[tuple[float, float]]] | None = None,
 ) -> np.ndarray:
     """The camera frame with the table outline, ball-centre limit, rails and pocket zones drawn on it."""
     cal = cal.scaled_to((image.shape[1], image.shape[0]))
@@ -109,7 +114,61 @@ def draw_overlay(
         )
     if detections:
         draw_detections(out, detections)
+    if tracks:
+        draw_tracks(out, cal, tracks, trails)
     return out
+
+
+STATUS_COLOURS = {
+    "confirmed": (0, 220, 0),
+    "coasting": (0, 165, 255),
+    "occluded": (255, 0, 200),
+    "tentative": (160, 160, 160),
+}
+CUE_COLOUR = (255, 255, 255)
+
+
+def identity_name(identity: int | None) -> str:
+    return "?" if identity is None else ("cue" if identity == 0 else str(identity))
+
+
+def draw_tracks(
+    image: np.ndarray,
+    cal: Calibration,
+    tracks: list[TrackedBall],
+    trails: dict[int, list[tuple[float, float]]] | None = None,
+) -> None:
+    """Track circles, `#id:identity` labels, velocity arrows (the next 0.25 s of travel) and trails (in place)."""
+    cal = cal.scaled_to((image.shape[1], image.shape[0]))
+    scale = image.shape[1] / 1920
+    for tb in tracks:
+        col = STATUS_COLOURS.get(tb.status, (200, 200, 200))
+        (cx, cy), (hx, hy) = cal.to_image([[tb.x, tb.y], [tb.x + tb.vx * 0.25, tb.y + tb.vy * 0.25]])
+        r = int(cal.px_per_cm_at(tb.x, tb.y) * cal.table.ball_radius)
+        if trails and len(trails.get(tb.track_id, [])) > 1:
+            pts = cal.to_image(np.array(trails[tb.track_id]))
+            _poly(image, pts, col, max(1, int(2 * scale)))
+        cv2.circle(image, (round(cx), round(cy)), r, col, max(2, int(3 * scale)), cv2.LINE_AA)
+        if tb.speed > 8:
+            cv2.arrowedLine(
+                image,
+                (round(cx), round(cy)),
+                (round(hx), round(hy)),
+                (0, 255, 255),
+                max(2, int(3 * scale)),
+                cv2.LINE_AA,
+                tipLength=0.3,
+            )
+        cv2.putText(
+            image,
+            f"#{tb.track_id}:{identity_name(tb.identity)}",
+            (round(cx) - r, round(cy) - r - 8),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.9 * scale + 0.3,
+            col,
+            2,
+            cv2.LINE_AA,
+        )
 
 
 class TopDownView:
@@ -123,7 +182,11 @@ class TopDownView:
         return round((x_cm + self.m) * self.s), round((y_cm + self.m) * self.s)
 
     def canvas(
-        self, frame: np.ndarray | None = None, detections: list[Detection] | None = None
+        self,
+        frame: np.ndarray | None = None,
+        detections: list[Detection] | None = None,
+        tracks: list[TrackedBall] | None = None,
+        trails: dict[int, list[tuple[float, float]]] | None = None,
     ) -> np.ndarray:
         """A fresh canvas: the warped frame if given, otherwise a plain felt-coloured table. Balls drawn in cm."""
         t, cal = self.cal.table, self.cal
@@ -135,7 +198,32 @@ class TopDownView:
         self.draw_geometry(img)
         for d in detections or []:
             self.draw_ball(img, d)
+        for tb in tracks or []:
+            self.draw_track(img, tb, (trails or {}).get(tb.track_id))
         return img
+
+    def draw_track(
+        self, img: np.ndarray, tb: TrackedBall, trail: list[tuple[float, float]] | None = None
+    ) -> None:
+        col = STATUS_COLOURS.get(tb.status, (200, 200, 200))
+        cx, cy = self.p(tb.x, tb.y)
+        r = round(self.cal.table.ball_radius * self.s)
+        if trail and len(trail) > 1:
+            _poly(img, np.array([self.p(x, y) for x, y in trail], float), col, 1)
+        cv2.circle(img, (cx, cy), r, col, 2, cv2.LINE_AA)
+        if tb.speed > 8:
+            hx, hy = self.p(tb.x + tb.vx * 0.25, tb.y + tb.vy * 0.25)
+            cv2.arrowedLine(img, (cx, cy), (hx, hy), (0, 255, 255), 2, cv2.LINE_AA, tipLength=0.3)
+        cv2.putText(
+            img,
+            f"#{tb.track_id}:{identity_name(tb.identity)}",
+            (cx - r, cy - r - 4),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.5,
+            col,
+            1,
+            cv2.LINE_AA,
+        )
 
     def draw_ball(self, img: np.ndarray, d: Detection) -> None:
         col = SOURCE_COLOURS.get(d.source, (255, 255, 255))
@@ -200,14 +288,16 @@ def side_by_side(
     height: int = 540,
     label: str = "",
     detections: list[Detection] | None = None,
+    tracks: list[TrackedBall] | None = None,
+    trails: dict[int, list[tuple[float, float]]] | None = None,
 ) -> np.ndarray:
     """Overlay on the camera frame (left) next to the top-down map (right), both `height` px tall."""
-    left = draw_overlay(frame, cal, detections)
+    left = draw_overlay(frame, cal, detections, tracks, trails)
     left = cv2.resize(
         left, (round(left.shape[1] * height / left.shape[0]), height), interpolation=cv2.INTER_AREA
     )
     view = TopDownView(cal, px_per_cm=6.0)
-    right = view.canvas(frame, detections)
+    right = view.canvas(frame, detections, tracks, trails)
     right = cv2.resize(
         right, (round(right.shape[1] * height / right.shape[0]), height), interpolation=cv2.INTER_AREA
     )
@@ -239,6 +329,17 @@ def main(argv: list[str] | None = None) -> int:
     )
     ap.add_argument("--weights", type=Path, help="YOLO weights for --detect yolo")
     ap.add_argument("--ball-set", default="standard", choices=["standard", "pink"])
+    ap.add_argument(
+        "--cache",
+        type=Path,
+        help="cached detections (python -m loopool.vision.detections) to draw instead of detecting",
+    )
+    ap.add_argument(
+        "--track",
+        action="store_true",
+        help="run the tracker over the cache and draw tracks, velocity arrows and trails",
+    )
+    ap.add_argument("--trail-s", type=float, default=1.5, help="seconds of trail to draw")
     args = ap.parse_args(argv)
     try:
         cal = Calibration.load(args.calibration)
@@ -250,16 +351,43 @@ def main(argv: list[str] | None = None) -> int:
                 **({"weights": args.weights} if args.detect == "yolo" else {}),
                 ball_set=args.ball_set,
             )
+        cached, tracked, trail_of = {}, {}, {}
+        if args.cache:
+            from .detections import load_detections
+            from .tracker import GatedTracker
 
-        def draw(img: np.ndarray, label: str) -> np.ndarray:
-            return side_by_side(
-                img, cal, height=args.height, label=label, detections=det.detect(img, cal) if det else None
+            frames_c, _ = load_detections(args.cache)
+            cached = {f.index: f.detections for f in frames_c}
+            if args.track:
+                tr = GatedTracker(cal.table)
+                hist: dict[int, list[tuple[float, float, float]]] = {}
+                for f in frames_c:
+                    out = tr.update(f.t, f.detections)
+                    tracked[f.index] = out
+                    for tb in out:
+                        hist.setdefault(tb.track_id, []).append((f.t, tb.x, tb.y))
+                    trail_of[f.index] = {
+                        tb.track_id: [(x, y) for t_, x, y in hist[tb.track_id] if f.t - t_ <= args.trail_s][
+                            ::3
+                        ]
+                        for tb in out
+                    }
+
+        def draw(img: np.ndarray, label: str, index: int | None = None) -> np.ndarray:
+            dets = (
+                cached.get(index)
+                if args.cache and not args.track
+                else (det.detect(img, cal) if det else None)
             )
+            return side_by_side(
+                img, cal, height=args.height, label=label, detections=dets,
+                tracks=tracked.get(index) if args.track else None, trails=trail_of.get(index) if args.track else None,
+            )  # fmt: skip
 
         for t in args.t:
             f = read_frame_at(args.video, t)
             path = args.out / f"debug_t{t:07.2f}.png"
-            cv2.imwrite(str(path), draw(f.image, f"t={f.t:.2f}s"))
+            cv2.imwrite(str(path), draw(f.image, f"t={f.t:.2f}s", f.index))
             print(path)
         if args.video_out:
             args.video_out.parent.mkdir(parents=True, exist_ok=True)
@@ -267,7 +395,7 @@ def main(argv: list[str] | None = None) -> int:
             with VideoFileSource(args.video, step=args.step, start_s=args.start, end_s=args.end) as src:
                 fps = src.info.fps / args.step
                 for f in src.frames():
-                    img = draw(f.image, f"t={f.t:.2f}s")
+                    img = draw(f.image, f"t={f.t:.2f}s", f.index)
                     if writer is None:
                         writer = cv2.VideoWriter(
                             str(args.video_out),

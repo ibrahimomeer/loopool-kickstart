@@ -25,5 +25,6 @@ models/
 test_videos/*
 !test_videos/README.md
 !test_videos/*.json
+!test_videos/*.json.gz
 
 .DS_Store

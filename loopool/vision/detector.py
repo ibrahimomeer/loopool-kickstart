@@ -143,9 +143,8 @@ class ClassicalDetector:
         s = self.scale
         n, labels, stats, cents = cv2.connectedComponentsWithStats(fg)
         raw: list[tuple[float, float, float, float, str, int]] = []  # x, y, r (small px), conf, source, count
-        occluders: list[
-            tuple[float, float, float, int]
-        ] = []  # something big that is not a ball: a hand, arm or cue
+        # something big that is not a ball (a hand, arm or cue): centre, radius, balls' worth of area, outline
+        occluders: list[tuple[float, float, float, int, np.ndarray]] = []
         for i in range(1, n):
             x, y, bw, bh, area = (int(v) for v in stats[i])
             cx, cy = float(cents[i][0]), float(cents[i][1])
@@ -186,7 +185,8 @@ class ClassicalDetector:
                     self._rack_hint = fit
                     raw += [(ox + px, oy + py, r, 0.7, "rack", 1) for px, py in fit.sites]
                 else:
-                    occluders.append((cx, cy, r, n_est))
+                    hull = cv2.convexHull(cnt).reshape(-1, 2).astype(np.float64) + np.array([ox, oy])
+                    occluders.append((cx, cy, r, n_est, hull))
                 continue
             for px, py, how in self._split(sub, dt, r, n_est):
                 raw.append((ox + px, oy + py, r, 0.55, how, 1))
@@ -200,10 +200,25 @@ class ClassicalDetector:
                 else None
             )
             out.append(Detection(x_px, y_px, r_px, xc, yc, conf, "ball", count, label, source))
-        for sx, sy, r, count in occluders:
+        for sx, sy, r, count, hull in occluders:
             x_px, y_px = sx / s, sy / s
             xc, yc = _centre_cm(cal, x_px, y_px)
-            out.append(Detection(x_px, y_px, r / s, xc, yc, 0.3, "occluder", count, None, "occluder"))
+            outline = cal.to_table(hull / s).round(2).tolist()  # where it covers the table, in cm
+            out.append(
+                Detection(
+                    x_px,
+                    y_px,
+                    r / s,
+                    xc,
+                    yc,
+                    0.3,
+                    "occluder",
+                    count,
+                    None,
+                    "occluder",
+                    {"outline_cm": outline},
+                )
+            )
         return out
 
     @staticmethod

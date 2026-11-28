@@ -26,6 +26,9 @@ BALL_SETS: dict[str, dict[str, int]] = {
 
 # OpenCV hue runs 0-179. Ranges were tuned on the demo table (see tests/replay/test_demo_ballid.py); the
 # red-family colours are told apart by brightness and saturation.
+# Red vs maroon: the demo table's bright pinkish-red balls (3, 11) have V 253-255, its dark red ones (7, 15) V 194-213.
+# A better answer than a fixed cut is to learn each table's palette from the opening rack (see PLAN.md, Phase 3).
+RED_MAROON_V = 235
 WHITE_S_MAX, WHITE_V_MIN = 75, 150  # white / cream: low saturation, bright
 BLACK_V_MAX = 70
 STRIPE_WHITE_SURE = 0.30  # this much white (of the ball's visible pixels) can only be a stripe
@@ -62,7 +65,7 @@ def _hue_colour(h: float, s: float, v: float, ball_set: str) -> tuple[str, float
     """Map a ball's dominant (hue, saturation, value) to a colour name of its set, with a 0-1 fit score."""
     pink = ball_set == "pink"
     if h < 8 or h >= 165:  # the red family: red, maroon, pink
-        if v < 135 and not pink:
+        if v < RED_MAROON_V and not pink:
             return "maroon", 0.8
         if pink and s < 150 and v >= 150:
             return "pink", 0.7

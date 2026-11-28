@@ -20,9 +20,10 @@ def hsv(h: int, s: int, v: int) -> tuple[int, int, int]:
 
 FELT_BLUE = hsv(101, 254, 255)
 FELT_GREEN = hsv(60, 200, 150)
-# (hue, saturation, value) of each ball colour, as measured on the demo table
+# (hue, saturation, value) of each ball colour, as measured on the demo table (red = the bright pinkish-red 3/11,
+# maroon = the darker 7/15: see RED_MAROON_V in vision/ballid.py)
 COLOURS = {
-    "yellow": hsv(27, 230, 245), "orange": hsv(12, 240, 240), "red": hsv(2, 230, 225), "maroon": hsv(0, 200, 110),
+    "yellow": hsv(27, 230, 245), "orange": hsv(12, 240, 240), "red": hsv(177, 170, 255), "maroon": hsv(3, 185, 205),
     "purple": hsv(135, 200, 140), "blue": hsv(118, 245, 170), "green": hsv(75, 220, 110), "black": hsv(100, 20, 30),
 }  # fmt: skip
 CREAM = hsv(25, 35, 240)

@@ -56,3 +56,24 @@ Draw the calibration over a video, without the server:
 - **Never load `.pt` weights from a source you don't trust: they are pickles and can run code.** `YoloDetector`
   scans every `.pt` first and refuses unsafe ones. To check a file yourself: `.venv/bin/python -I -m loopool.vision.weights path/to/model.pt`.
 - Put downloaded weights in their own folder under `models/` (git-ignored).
+
+## Tracking (Phase 3)
+
+Detection is the slow stage (about 40 ms per 1080p frame), so detect once, cache, and iterate on tracking from the cache:
+
+```bash
+# detect every frame in parallel (~3 min for the 3-minute demo) and save the result
+.venv/bin/python -m loopool.vision.detections test_videos/demo.mp4 \
+    --calibration test_videos/demo.calibration.json --out out/demo.detections.json.gz --workers 6
+
+# score the tracker (add --tracker bytetrack for the baseline; needs `pip install -e ".[compare]"`)
+.venv/bin/python -m loopool.vision.evaluate_tracking test_videos/demo.detections.json.gz \
+    --calibration test_videos/demo.calibration.json --tracker gated
+
+# watch it: IDs, identities, velocity arrows and trails over the video
+.venv/bin/python -m loopool.vision.debug_view test_videos/demo.mp4 --calibration test_videos/demo.calibration.json \
+    --cache test_videos/demo.detections.json.gz --track --video out/tracks.mp4 --start 44 --end 58 --step 2
+```
+
+`test_videos/demo.detections.json.gz` (committed) is the detector's output for the demo video: ball coordinates and
+labels, no pixels. The tracking replay tests run on it, so they need neither the video nor the detector.

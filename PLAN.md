@@ -288,7 +288,36 @@ Original scope:
 - Colour→number mapping from `ball_set` (`standard` / `pink`).
 - **Tests:** detector contract on a stub model; on the demo video, ball count at frame 0 matches a hand count that I will confirm with you; precision/recall on ~20 hand-checked frames; measured fps on this Mac.
 
-### Phase 3: tracking
+### Phase 3: tracking — DONE
+
+**Result: a Kalman-gated tracker (`vision/tracker.py`) is the default; ByteTrack lost on this footage.** Measured on all 12,202 frames of the demo video (`python -m loopool.vision.evaluate_tracking`; the yardstick is derived from the detector's output at quiet moments, so it needs no hand labels):
+
+| Tracker | track ids for 16 balls | fragmentation | resting-ball id stability | pots found | false pot exits | teleports | rest jitter | cost |
+|---|---|---|---|---|---|---|---|---|
+| **Gated Kalman (ours)** | **31** | **1.9x** | 98% | **9 / 9** | 1 | 0 | 0.036 cm | 1 ms/frame |
+| ByteTrack, best of 4 IoU settings | 91 | 5.7x | 98% | no pot logic | | | none (no velocity, no rest) | 0.3 ms/frame |
+| ByteTrack, default-ish (IoU 0.5) | 142 | 8.9x | 96% | | | | | |
+
+ByteTrack matches by box overlap, so a ball that moves more than its own width between frames has none: it fragments identities 3-5 times as much as the gated tracker. (`ByteTrack` is no longer in `supervision`; it moved to Roboflow's `trackers` package, added as the optional `compare` extra, used only for this benchmark.)
+
+What the tracker does: a per-ball Kalman filter in table cm (smoothed position and **velocity in cm/s**, rolling friction in prediction, a maneuver reset at collisions, and a zero-velocity update so a resting ball reports exactly 0); Hungarian matching inside a gate that grows with speed and uncertainty, in two ByteTrack-like stages plus a wide pass so a *struck resting ball* is not dropped; per-detection measurement noise (a smeared or split detection is trusted less); predictions bounded to the table with cushion bounces; **occlusion handling** (a ball under a detected arm is held `occluded` for up to 30 s; a vanished ball otherwise coasts briefly, then is dropped); a ball that disappears heading into a pocket ends with reason `pocket` and the pocket index; **ball conservation** (balls only leave the table, so it never invents one, and at quiet moments the detector's count is the truth); and **identity fusion** (`vision/identity.py`).
+
+Identity fusion fixes both Phase 2 problems: each ball pools its single-frame guesses (clean, sharp, non-touching views only), a clear band must be seen over several frames to prove a stripe, and identities are assigned **globally and uniquely** (Hungarian), so there is one cue ball and one of each number. All 16 balls are identified at the start of the game and the identity set at each quiet moment only ever shrinks: the nine balls that leave are 13, 3, 6, 1, 7, 2, 4, 5 and finally the **8** (the last shot). Along the way I corrected the red/maroon colour cut, which was wrong for this table (the 7 and 15 were never recognised).
+
+**Hand-off to Phase 4 (what the shot logic should use):**
+- Read identities from the **resting snapshots before and after a shot** and take the difference, not from the dying track: a ball that is lost mid-shot is reborn with a new track id and no evidence (e.g. the ball potted at 110 s ends on a track with identity `None`).
+- `tracker.ended` lists pocket exits (`reason == "pocket"`, with pocket index, last position and speed, and the full `(t, x, y, vx, vy)` history). Measured on the demo: **12 pocket exits for the 9 real pots**. Every pot has one, and there are 3 extras (a duplicate inside a pot's window, one outside any window, one from a short-lived track). So treat an exit as a *candidate*: Phase 4 confirms a pot by the ball-count drop and the identity difference between the quiet snapshots, and discards exits from tracks that had not been alive for at least 1 s.
+- `tracker.balls_on_table` and `tracker.absent_identities` (fill it from pot events) let identity deduction by elimination name a ball with no evidence of its own.
+- `GatedTracker.hint(track_id, 0)` is for "this ball moved first at the shot start: it is the cue ball".
+
+**Known limits (not hidden):**
+- **Track ids are not stable through a hard shot** (31 ids for 16 balls): a ball blurred or merged into a cluster is lost and reborn. Identities survive at rest; track ids do not. Phase 4 must key on identities.
+- The **maroon stripe against the right rail** looks like the cue ball in one view, so its number flickers in and out of the identity set (15 comes and goes). Elimination with Phase 4's potted list resolves it; until then the replay test allows only that flicker.
+- A ball merged into the player's arm is lost and re-found later (a new id).
+- Red vs maroon is a single brightness cut tuned on this table; **learning each table's palette from the opening rack** (all 15 balls visible) is the proper fix and is left for later.
+- The yardstick is a proxy; the pot times and the nine departing numbers should be confirmed by you in Phase 4's debug video.
+
+Original scope:
 - ByteTrack via `supervision` for identities, plus a constant-velocity Kalman filter per ball (smoothed position, velocity in cm/s), short occlusion handling (arm/cue over a ball) by coasting.
 - **Technical risk to flag:** ByteTrack is IoU-based. A ball that moves more than one ball diameter between frames has **zero IoU** with its previous box. At the demo video's ~50 px balls and 60 fps that is anything faster than roughly 3.4 m/s, which a firm shot or a break easily exceeds. I will therefore gate association with the Kalman-predicted position and add ball-specific constraints (unique IDs, no new balls appearing, count never increases). I will measure ID switches on the demo video for plain ByteTrack vs the gated version and report before choosing.
 - **Tests:** synthetic tracks (straight roll, collision, short dropout); replay: ID-switch count and stationary-ball jitter below thresholds.
