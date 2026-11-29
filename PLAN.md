@@ -366,7 +366,41 @@ Original scope:
 - Output `ShotRecord` JSON (shooter filled in by the rules layer, potted, first ball hit, cushions, fouls, speed, spin, cue start/end, full trajectories) and a mapping to the UI shapes (`positions`, `lastShot.cuePath`, `pockets`) and to the existing event-form fields.
 - **Tests:** synthetic trajectories: a scripted straight pot, a scratch, a no-rail foul, a bank shot, a thin cut, a kick, a combination, two-ball pot, an occlusion dropout. Replay: a ground-truth file `demo.events.json` (shot times and potted balls). I will draft it from the debug video and **ask you to confirm it**, since there is no other source of truth.
 
-### Phase 5a: rules engine and scoring (pure Python)
+### Phase 5a: rules engine and scoring (pure Python) — DONE
+
+**What was built** (`loopool/domain/`, nothing in it touches a clock, a database or the network):
+- `rules/types.py`: `Game`, `Shot`, `Review` (JSON in and out; `to_public()` is the UI's own shape: same camelCase names, positions in 1000 x 500 units), `ShotInput` (the old event form plus the camera's measured extras), `RuleOptions`, and the effects the engine returns (`Log`, `Notify`, `Finished`).
+- `rules/engine.py`: pure functions `apply_shot`, `flag_shot`, `cast_vote`, `staff_resolve`, `staff_switch_turn`, `staff_foul`, `staff_set_group`, `end_match`, `confirm_result`, `report_result`, each `(game, ...) -> new game + effects` or a `RuleError` carrying the old engine's message and HTTP code. `GameSession` adds the undo stack (depth 8, a refused request leaves no snapshot, undoing a game that was just finished brings it back) and stores itself as JSON.
+- `rules/adapters.py`: a Phase 4 `ShotRecord` into a `ShotInput`, with the camera's confidences.
+- `scoring.py`: the old 0-100 arithmetic, with the three judgements the old AI made now measured from geometry.
+- `tests/domain/fixtures/old_engine_golden.json`: what the ORIGINAL `engine.js` does on **27 games / 126 steps** (the demo's scripted 14-shot game with its break, scratch, low-confidence shot, ball in hand and the 8; every 8-ball case; 9- and 10-ball; staff actions; undo including a finished game), recorded by running the real old code under Node (`generate_golden.js`, run once; the JSON is frozen because Phase 9 deletes the old engine).
+
+**Result:**
+- With `RuleOptions.legacy()` the port reproduces the old engine **step by step on all 27 games**: the game left behind, the error text and code for every refused request, and the exact shot-reason and feed text.
+- Phase 4's 11 demo shots play through the engine as one game: Lee breaks, Sam takes stripes with the 13, Lee takes solids with the 3, clears them and pots the 8. The balls the rules think are on the table agree with the detector's own count after every shot.
+- 117 tests in `tests/domain`. I broke 30 behaviours of the engine, scoring and adapters one at a time and checked a test fails for each. One survived at first (the undo depth was untested); it is tested now.
+
+**Your decisions, as applied** (all switchable in `RuleOptions`):
+- **8 on the 8-ball break: respot** (default). The 8 goes back on the foot spot (when the camera sends positions), the table stays open, and the breaker shoots on if there was no foul. Also `win` (breaker wins unless the shot was a foul), `rerack` (rack again, same breaker) and `lost` (the old bug: the 8 vanishes, kept only so the golden tests can prove the port).
+- **9/10-ball: lowest ball first** is on, including the break.
+- **No-rail foul is on, as a REVIEW by default**, not an instant foul. The cushion count is the least tested measurement (the demo has no such shot), so the engine pauses for both players to decide, and `no_rail_foul="foul"` makes it automatic. It never applies on the break, after a pot or after a scratch.
+- **Review threshold 0.8**: the old engine used 0.8 for camera events and 0.6 only for its photo-reading AI path. A scratch, a no-contact or a wrong-ball call the camera is less sure of than that now goes to review instead of being made; with no confidence given they are definite fouls, as before.
+- A ball the camera saw go in but could not name pauses the game for review (the engine will not guess which ball left the table).
+
+**Not ported, on purpose:** the pretend players (auto-votes and auto-confirm after 3 s for seats with no phone), the photo-reading AI path and its helpers, and everything about seats, queue, ratings, history and the table lifecycle (`start_match`, `next_match`, `reset_table`, join/check-in/leave, `finishGame`'s rating and streak changes). Those belong to Phases 5b, 7 and 8. The engine says "the game is over" with a `Finished` effect; players' shot statistics are a one-line sum of the scores now on each shot.
+
+**Found in the old engine while porting (kept as it was; say if you want any changed):**
+1. **A possible foul on the 8 ends the game without a review.** If the group is cleared and the 8 goes in on a shot the camera is only unsure was a foul, the shooter loses immediately ("fouled on the 8"). The review is skipped.
+2. A player who flags a shot they took themselves is recorded as disputing it.
+3. After a respot or a re-rack nothing in the old engine says where the ball goes; the new engine sets the 8's position only when the camera's positions leave it out.
+
+**The score** is the old arithmetic exactly (pot 55 / close 25 / medium 12 / far 0, cue ball good 25 / ok 15 / bad 5 / scratch 0, difficulty 0 / 10 / 20 and half of it on a miss, capped at 100, a foul caps it at 10, grades at 85 / 70 / 50). The three inputs are now measured: **difficulty** from the distance to the pocket, the cut angle, a kick or bank, or the cue ball's line passing close to another ball; **miss quality** from how near the ball's path came to its pocket; **cue ball outcome** from where it stopped (on a cushion, blocked, too far, or within a quarter table of a ball with a clear, nearly straight pot). The ball played is the ball that went in (a combination counts as a pot and is rated hard), else the ball hit first.
+
+**Honest limit: the score thresholds are first guesses, not tuned.** The old prompt gave numbers for some ("a quarter of the table length", "past about 45 degrees") and none for others (how close is a close miss, what is nearly straight); I chose them and marked them FIRST GUESS in `scoring.py`. The demo has two shots that potted nothing (the break and one miss), so there is nothing real to tune on yet. On the demo game the scores run from 47 to 100; the break scores 47 because, as in the old system, it is rated like any other shot (nothing potted, so a medium miss).
+
+**Hand-off to 5b:** a game is stored as `Game.to_dict()` (and a whole table's undo history as `GameSession.to_dict()`), the camera glue is `shot_input_from_record(record, table)` into `session.shot(...)`, and every outcome comes back as effects (log lines for the feed, per-player messages with their buttons, "finished") for the persistence layer to apply. `Game.to_public()` is what `public_state.py` should put in the table's `game`.
+
+Original scope:
 - Port section 3's rules to `domain/rules/*` as pure functions with the old behaviour as the baseline, then your decisions on section 4 (items 1-3) as switchable options. Port the score rubric, now fed by measured geometry (`miss_quality`, `cue_ball_outcome`, `difficulty` computed from trajectories; thresholds tuned on replay data). Foul-review thresholds (0.6) become config; low-tracking-confidence calls go to `possible`.
 - **Tests (the old code had none):** groups, open table, turn changes, ball in hand, legal/illegal 8 and 9/10, win/loss, respots, review flow, undo snapshots (including undoing a finished game), staff actions, table-driven cases written from the old code's behaviour, plus a handful of golden scenarios replayed from the old demo script (`script.js` `SHOT_SPEC`, a scripted 14-shot 8-ball game with a break, a scratch, a low-confidence shot, ball in hand and the 8) as a regression check: I run the old `engine.js` under Node to generate expected-output fixtures, then require the Python engine to match.
 

@@ -171,3 +171,37 @@ def test_the_pipeline_is_deterministic(cal, frames):
 
 def test_the_shot_logic_adds_little_to_the_tracker(run):
     assert run[1] < 6.0  # ms per frame, tracker included; a frame is 16.7 ms at 60 fps
+
+
+def test_the_demo_plays_through_the_rules_engine_as_a_whole_game(shots, cal):
+    """The 11 shots, fed to the rules engine as they come: Lee breaks, Sam takes the stripes with the 13, Lee takes
+    the solids when the 3 goes in, and Lee clears them and pots the 8. The balls the rules think are on the table
+    agree, after every shot, with the detector's own count (the cue ball is not counted)."""
+    from loopool.domain.rules.adapters import shot_input_from_record
+    from loopool.domain.rules.engine import GameSession, new_game
+
+    session = GameSession(new_game("8-ball", "Sam", "Lee", game_id="demo", now=0, table_name="Table 1"))
+    for rec in shots:
+        res = session.shot(shot_input_from_record(rec, cal.table), int(rec.start_t * 1000))
+        assert res.shot.fouls == [] and res.shot.possible == [], f"shot at {rec.start_t}: {res.shot.reason}"
+        assert len(session.game.on_table) == rec.balls_after - 1, f"shot at {rec.start_t}"
+    g = session.game
+    assert g.status == "confirm" and g.winner == "challenger" and g.win_reason == "Lee potted the 8"
+    assert g.groups == {"champ": "stripes", "challenger": "solids"}
+    assert [s.shooter for s in g.shots] == [
+        "Lee",
+        "Sam",
+        "Sam",
+        "Lee",
+        "Lee",
+        "Lee",
+        "Lee",
+        "Lee",
+        "Lee",
+        "Lee",
+        "Lee",
+    ]
+    assert g.on_table == [9, 10, 11, 12, 14, 15]  # the 8 went in last; six stripes are still on the table
+    scores = [s.measured["score"] for s in g.shots]
+    assert all(0 <= x <= 100 for x in scores) and all(s.measured["grade"] for s in g.shots)
+    assert all(s.measured["missQuality"] == "potted" for s in g.shots if s.potted)

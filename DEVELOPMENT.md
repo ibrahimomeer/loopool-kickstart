@@ -97,3 +97,24 @@ A shot is found from the tracker's output: the cue ball leaves its spot fast, an
 In code: `ShotPipeline(GatedTracker(table))`, then `balls, finished = pipe.update(t, detections)` once per frame and `pipe.flush()` at the end of a recording. `ShotRecord.to_dict()` is JSON; `to_event_form(table)` is the shape of the old `/pool?action=shot&event=` hook.
 
 `test_videos/demo.events.json` lists the real shots: when, which ball was hit first, what was potted and where. Its `status` field says it is a draft until you have confirmed it against the review video. Tests: `tests/vision/test_shots_sim.py` (end to end on the billiards simulator: pot, scratch, no-rail, bank, kick, thin cut, combination, ghost, hand nudge, arm dropout), `test_shot_events.py` and `test_shots_segmenter.py` (hand-built trajectories) and `tests/replay/test_demo_shots.py` (the whole demo).
+
+## Rules and scoring (Phase 5a)
+
+The rules are pure Python in `loopool/domain/`: no clock, no database, no network.
+
+```python
+from loopool.domain.rules.engine import GameSession, new_game
+from loopool.domain.rules.adapters import shot_input_from_record
+
+session = GameSession(new_game("8-ball", "Sam", "Lee", game_id="g1", now=0, table_name="Table 1"))
+result = session.shot(shot_input_from_record(shot_record, table), now_ms)   # a ShotRecord from the camera pipeline
+result.game.to_public()   # the UI's own game shape      result.effects   # log lines, messages, "finished"
+session.vote("champ", "accept", "Sam", now_ms); session.staff_resolve("uphold", now_ms); session.undo(now_ms)
+```
+
+Rule choices are `RuleOptions` (break 8, lowest ball first, no-rail, review threshold, undo depth); `RuleOptions.legacy()` is the old engine.
+Tests: `tests/domain/test_golden.py` replays 27 games recorded from the ORIGINAL engine (`tests/domain/fixtures/old_engine_golden.json`;
+`node tests/domain/fixtures/generate_golden.js` made it, once: the old engine goes in Phase 9, so do not regenerate it),
+`test_rules.py` (the new options, reviews, votes, flags, confirm, staff, undo), `test_scoring.py` (the arithmetic and the
+geometry judgements on hand-built shots) and `test_adapters.py`. `tests/replay/test_demo_shots.py` plays the demo video's
+11 shots through the engine as a whole game.
