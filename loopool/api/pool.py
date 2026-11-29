@@ -3,6 +3,7 @@
     GET  /pool?action=join&name=...        the old UI's endpoint, unchanged (the compatibility shim)
     POST /api/pool/{action}                the same actions with a JSON body
     GET  /api/state?ticket=&player=        the public state
+    GET  /api/ask?q=&ticket=               "Ask the referee": {ok, answer} (also /pool-ask, the old path)
     GET  /act?a=checkin&t=A102&k=...       the buttons in players' emails (answers with a small page)
     WS   /ws?ticket=&player=               the public state, pushed whenever something changes
     GET  /api/tables/{id}/frame.jpg        the latest camera snapshot (also /pool-frame?table=T1)
@@ -23,6 +24,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 
 from ..config import REPO_ROOT
+from ..llm.ask import answer
 from .pages import result_page
 from .runtime import Runtime
 
@@ -67,6 +69,31 @@ async def pool_action(action: str, request: Request) -> JSONResponse:
     pin = _pin(request, params)
     out = await run_in_threadpool(runtime_of(request).perform, action, params, pin=pin)
     return _reply(out)
+
+
+ASK_OFF = "The AI referee is switched off at this venue. Ask the staff at the counter."
+ASK_BUSY = "The referee can't answer right now. Ask the staff at the counter."
+ASK_SLOW_DOWN = "That's a lot of questions at once. Try again in a minute."
+
+
+@router.get("/api/ask")
+@router.get("/pool-ask", include_in_schema=False)
+def ask_the_referee(request: Request, q: str = "", ticket: str | None = None) -> JSONResponse:
+    """A player's question, answered in words from the house rules and the live board (the model decides nothing)."""
+    rt = runtime_of(request)
+
+    def reply(ok: bool, key: str, text: str, code: int = 200) -> JSONResponse:
+        return JSONResponse({"ok": ok, key: text}, status_code=code, headers=NO_STORE)
+
+    if rt.llm is None or not rt.llm.enabled:
+        return reply(False, "error", ASK_OFF, 503)
+    who = request.client.host if request.client else "unknown"
+    if rt.ask_limits is not None and not rt.ask_limits.allow(who):
+        return reply(False, "error", ASK_SLOW_DOWN, 429)
+    text = answer(rt.llm, q, rt.state(ticket), rt.options)
+    if text is None:
+        return reply(False, "error", ASK_BUSY, 503)
+    return reply(True, "answer", text)
 
 
 @router.get("/api/state")

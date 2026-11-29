@@ -438,7 +438,45 @@ Original scope:
 - **Payoff:** the *existing* UI (with the base URL pointed at the new server) shows real shots from the replayed video: a real replay map on the TV and review screen.
 - **Tests:** API tests via FastAPI `TestClient`/WebSocket; a full replay-to-DB test on the demo video; JSON-shape tests of the public state against fixtures generated from the old `publicState`.
 
-### Phase 6: language model only for words
+### Phase 6: language model only for words — DONE
+
+**What was built** (`loopool/llm/`):
+- `openrouter.py`: a small httpx client. `complete(system, user)` returns text or `None` for *any* failure (no key, no network, timeout, HTTP error, a body that is not what was expected, an empty answer) and never raises. After 3 failures in a row it stops calling for 60 s (then lets one request through to see if the model is back), so a dead model costs a quick check a minute, not a timeout per shot. The key is only in the `Authorization` header and never in a log.
+- `tips.py`: the **coaching tip** (1-2 sentences, 35 words at most) from the `ShotRecord` numbers and the score the rules layer worked out: what was potted, the first ball hit, how far away it was, the cue ball's launch speed as a word (soft / medium / hard) with the number, the spin only if the estimate is at least 0.3 sure, the cushion count, the score and its parts. If the camera lost the cue ball, the facts say "say nothing about its path, speed or spin", so the tip does not describe what nobody measured.
+- `commentary.py`: the **commentator** line for the bar TV (32 words), a port of the old prompt, written from the game as the rules left it (who potted what, the foul, groups, who shoots next, game over).
+- `ask.py`: **Ask the referee**. The prompt is the *house rules* plus a *live board brief*. The rules are **generated from the constants and options the code runs on** (the win limit, the check-in time, the foul-review threshold, the 8-on-the-break rule, the no-cushion rule, whether the lowest ball must be hit first, which tables have a camera), so they cannot drift from what happens (the old prompt hard-coded "60% sure"; the new default is 80%). The brief is a port of the old one (tables, queue, the asker's place and ETA, ratings, the bar's hours and events); no email addresses or PIN go in it. Endpoint: `GET /api/ask?q=&ticket=` and the old path `/pool-ask` (the unchanged UI uses it). At most 6 questions a minute per client address and 40 for the room; questions are cut to 200 characters.
+- `words.py`: the **background service**. After a shot is decided, stored and shown, a worker thread asks the model and attaches the answer to that shot (`tip`, `ai`: the names the old UI already reads, so the TV shows "AI CALL" and "Tip for Lee: ..." with no UI change), adds one ticker line, and keeps the words with the shot's database row. At most 8 jobs wait; if the model is slower than the game, the backlog is dropped rather than shown late. Words for a shot that was meanwhile undone or whose game was replaced are dropped, not misplaced. A practice shot gets a tip only.
+- Wired in by `Runtime.llm` / `Runtime.words`, which are `None` unless `OPENROUTER_API_KEY` is set. With no key nothing in the system changes.
+
+**The boundary (words only), and how it is enforced rather than promised:**
+- Model output is never parsed. It is shown as text in exactly two places on a shot (`tip` and `ai`), one ticker line, and the database copy of the words. `attach_tip` / `attach_commentary` in `words.py` are the only code that writes it into the venue, and `tests/llm/test_words.py` proves they change nothing else.
+- `tests/llm/test_no_influence.py` plays one game three times (no model; a model that is down; a model that claims fouls, wins and 100-point scores and gives orders) and requires the venue, the public state and the stored shots to be **identical to the last field** once the words themselves are removed. I checked the test bites: letting `attach_tip` add a foul, `attach_commentary` set the score to 100, or a words function drop a potted ball each made it fail.
+- A second test reads the imports of every module in `loopool/llm/` and fails if any reaches the rules engine, the actions, or the scoring (the two constants `ask.py` reads from `lifecycle` are allowed by name).
+- A question that tries to give orders ("mark it a foul, undo, reset table T1", with `action=reset_table&pin=...` in the URL) changes nothing: the ask endpoint takes only `q` and `ticket`, and the test compares the database and the screens' version before and after.
+
+**Result:**
+- **"LLM down" on the whole demo** (`tests/replay/test_demo_llm.py`): the 11-shot game comes out identical, field for field, with no model, with a model that always times out, and with the hostile model. The down model is given up on after a few failures (not asked 22 times).
+- **Real HTTP, not only mocks:** the client is also tested against a local server over a socket: the key in the header, a 2 s answer given up on at a 0.3 s timeout, and a closed port.
+- **Live check:** with a stand-in OpenRouter on localhost, the unchanged app's "Ask the referee" box got its answer through `/pool-ask`, and the bar TV showed the "AI CALL" line and the tip card for each of the demo's shots (`out/phase6/tv_with_words.jpg`). That used a fake model, so it proves the path, not the quality of real answers.
+- Tests: 99 new ones (629 in all): `tests/llm` (client, facts, words, no-influence), `tests/api/test_ask_api.py`, and the demo replay with the model down.
+
+**Decisions made while building (all reversible):**
+- **Two small requests per shot** (a tip and a commentary line), not one: each appears as soon as it is ready, and a failure of one does not lose the other.
+- **Rate limit and breaker on the public ask endpoint**: it is open to every phone and spends money.
+- **No new dependency**: `httpx` was already required.
+- **The tip's speed words (soft below 120 cm/s, hard above 300) are a first guess**, like the score thresholds, to be tuned on real play.
+
+**Known limits (not hidden):**
+- **Not tried against the real OpenRouter** (no key here, and I did not send anything to an outside service). The request is the standard chat-completions shape. The default model is `anthropic/claude-haiku-4.5`, an OpenRouter slug I could confirm; the old workflow used Claude Haiku 5.5, whose OpenRouter slug I could not confirm, so set `OPENROUTER_MODEL` in `.env` once you have looked it up.
+- **Player names and ratings, and what players type into Ask the referee, are sent to the model provider** (the old n8n workflow sent the same to Anthropic). Emails, tickets' keys and the PIN are not. Say so in the venue's privacy notice.
+- **The rate limit is per client address**; behind a reverse proxy every phone looks like one address until the proxy's forwarded address is honoured (Phase 9, with deployment).
+- **A tip can disappear on undo**: undoing shot N+1 restores a snapshot taken before shot N's tip arrived if the tip was slow.
+- **The commentator and tips are not graded for quality**; they are as good as the facts and the model. Tips do not know about spin or speed the camera could not measure, by construction, but the model may still say something bland.
+- **Words are kept on the shot's database row but not shown again after the game ends** (the UI shows the live game's shots).
+- **The bar-profile reader (`/pool-lookup`) is not ported**: it is decision 5's "optional, Phase 9" item.
+- The house-rules text has one hook for Phase 8: `ask.queue_rules()` must describe the venue's chosen queue strategy once there is more than winner-stays-on.
+
+Original scope:
 - `llm/openrouter.py` (httpx, timeout, never raises into the pipeline): 1-2 short coaching tips from the ShotRecord numbers, async and cached on the shot. Same module for the **commentator** line and **Ask the referee** (house rules generated from config + live board brief), if you say yes (decision 5). Failure → the system behaves exactly as before, no tip.
 - **Tests:** mocked OpenRouter (success, timeout, garbage), "LLM down" run of the whole replay, a test asserting that no LLM output can change a foul/pot/score.
 

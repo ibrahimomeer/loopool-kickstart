@@ -107,9 +107,13 @@ from loopool.domain.rules.engine import GameSession, new_game
 from loopool.domain.rules.adapters import shot_input_from_record
 
 session = GameSession(new_game("8-ball", "Sam", "Lee", game_id="g1", now=0, table_name="Table 1"))
-result = session.shot(shot_input_from_record(shot_record, table), now_ms)   # a ShotRecord from the camera pipeline
-result.game.to_public()   # the UI's own game shape      result.effects   # log lines, messages, "finished"
-session.vote("champ", "accept", "Sam", now_ms); session.staff_resolve("uphold", now_ms); session.undo(now_ms)
+# shot_record is a ShotRecord from the camera pipeline
+result = session.shot(shot_input_from_record(shot_record, table), now_ms)
+result.game.to_public()  # the UI's own game shape
+result.effects  # log lines, messages, "finished"
+session.vote("champ", "accept", "Sam", now_ms)
+session.staff_resolve("uphold", now_ms)
+session.undo(now_ms)
 ```
 
 Rule choices are `RuleOptions` (break 8, lowest ball first, no-rail, review threshold, undo depth); `RuleOptions.legacy()` is the old engine.
@@ -142,3 +146,24 @@ The API: `GET /pool?action=...` (the old UI's), `POST /api/pool/{action}`, `GET 
 `GET /api/tables/{id}/frame.jpg`. Tests: `tests/domain/test_golden_venue.py` replays 224 requests recorded from the ORIGINAL
 engine (`node tests/domain/fixtures/generate_golden_venue.js` made them, once), `tests/db`, `tests/api`, `tests/camera` (on the
 billiards simulator) and `tests/replay/test_demo_end_to_end.py` (the demo video through the whole stack).
+
+## The language model, for words only (Phase 6)
+
+Optional. Put `OPENROUTER_API_KEY` (and the model slug in `OPENROUTER_MODEL`) in `.env` and restart; leave the key empty and
+there are simply no tips, no commentary and no "Ask the referee" (it says so), and nothing else changes. The model writes text
+from facts this system gives it: a coaching tip and a TV commentary line after each shot (`tip` and `ai` on the shot, which the
+unchanged UI already shows), and answers to `GET /api/ask?q=&ticket=` (also `/pool-ask`). It never decides a foul, a pot, a
+score or a rating, and nothing it writes is read back as data.
+
+```
+loopool/llm/openrouter.py   the client: text or None, never raises, breaker after 3 failures in a row (60 s)
+loopool/llm/tips.py         facts from a ShotRecord -> a tip          loopool/llm/commentary.py   facts from the game -> a line
+loopool/llm/ask.py          house rules (from the constants and RuleOptions) + live board brief; the rate limit
+loopool/llm/words.py        the background worker, and the only code that writes model text into the venue
+```
+
+To try it without a key or any network, run a stand-in server that speaks the chat-completions shape and point
+`OPENROUTER_BASE_URL` at it (the tests do exactly that with `httpx.MockTransport`, and over a real socket in
+`tests/llm/test_openrouter.py`). Tests: `tests/llm` (client, facts, words, and `test_no_influence.py`, which plays a game with
+no model, a dead one and a hostile one and requires the same result), `tests/api/test_ask_api.py` and
+`tests/replay/test_demo_llm.py` (the whole demo with the model down).

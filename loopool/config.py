@@ -21,6 +21,10 @@ class Settings(BaseSettings):
     # Language model (words only: tips, commentary, "Ask the referee"). Optional.
     openrouter_api_key: str = ""
     openrouter_model: str = "anthropic/claude-haiku-4.5"
+    openrouter_base_url: str = "https://openrouter.ai/api/v1"
+    llm_timeout: float = (
+        8.0  # seconds to wait for one answer before giving up (the system carries on without it)
+    )
 
     # Security
     staff_pin: str = ""

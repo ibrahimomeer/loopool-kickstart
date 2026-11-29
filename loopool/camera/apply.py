@@ -8,7 +8,7 @@ ShotRecord is kept in the database, the screens are told at once, and the table'
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 import cv2
@@ -17,8 +17,11 @@ import numpy as np
 from ..api.runtime import Runtime
 from ..domain import scoring
 from ..domain.actions import camera_shot
+from ..domain.public_state import public_state
 from ..domain.rules.adapters import shot_input_from_record
 from ..domain.rules.types import RuleError
+from ..llm import commentary, tips
+from ..llm.words import ShotWords
 from ..vision.calibration import Calibration
 from ..vision.shotrecord import ShotRecord
 
@@ -67,6 +70,7 @@ def apply_shot_record(
     now = rt.clock()
     notes: list[dict[str, Any]] = []
     public_shot: dict[str, Any] | None = None
+    words: ShotWords | None = None
     with rt.store.transaction() as venue:
         venue.base = rt.settings.public_base_url.rstrip("/")
         t = venue.table(table_id)
@@ -83,6 +87,7 @@ def apply_shot_record(
                 applied = Applied("game", shot.no, g.id)
                 public_shot = shot.to_public()
                 score = shot.measured.get("score")
+                words = _game_words(rt, venue, t, record, g.id, shot, public_shot, now)
             except RuleError as e:  # not expected while live, but a shot must never break the pipeline
                 applied, score = Applied("ignored", None, g.id, e.message), None
         elif (
@@ -94,7 +99,8 @@ def apply_shot_record(
             t.practice = practice
             applied, score = Applied("practice"), practice.get("score")
             public_shot = practice
-    rt.store.record_shot(table_id, applied.game_id, applied.shot_no, now, record.to_dict(), score)
+            words = _practice_words(rt, t, record, practice, now)
+    row_id = rt.store.record_shot(table_id, applied.game_id, applied.shot_no, now, record.to_dict(), score)
     if notes:
         rt.send_messages(notes)
     rt.hub.publish(
@@ -106,7 +112,55 @@ def apply_shot_record(
             "shot": public_shot,
         }
     )
+    if (
+        words is not None
+    ):  # the model's words come later, in the background; the shot is already decided and shown
+        rt.words.after_shot(replace(words, row_id=row_id))
     return applied
+
+
+def _game_words(
+    rt: Runtime,
+    venue: Any,
+    t: Any,
+    record: ShotRecord,
+    game_id: str,
+    shot: Any,
+    public_shot: dict[str, Any],
+    now: int,
+) -> ShotWords | None:
+    """The facts the model will write from, taken now while the game is exactly as the rules left it. Never raises."""
+    if rt.words is None or not rt.words.wanted:
+        return None
+    try:
+        table_pub = next(x for x in public_state(venue, now)["tables"] if x["id"] == t.id)
+        return ShotWords(
+            t.id,
+            game_id,
+            shot.no,
+            None,
+            None,
+            tips.tip_facts(record, public_shot, shot.shooter, t.game.game_type if t.game else t.game_type),
+            commentary.shot_facts(table_pub),
+        )
+    except Exception:
+        log.exception("could not prepare the words for a shot")
+        return None
+
+
+def _practice_words(
+    rt: Runtime, t: Any, record: ShotRecord, practice: dict[str, Any], now: int
+) -> ShotWords | None:
+    if rt.words is None or not rt.words.wanted:
+        return None
+    try:
+        shot = {**practice, "fouls": [practice["foul"]] if practice.get("foul") else []}
+        return ShotWords(
+            t.id, None, None, now, None, tips.tip_facts(record, shot, "The player", t.game_type), None
+        )
+    except Exception:
+        log.exception("could not prepare the words for a practice shot")
+        return None
 
 
 def _practice(ev: Any, record: ShotRecord, now: int) -> dict[str, Any]:

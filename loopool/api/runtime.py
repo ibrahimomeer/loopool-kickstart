@@ -52,6 +52,11 @@ class Runtime:
     send_messages: Callable[[list[dict[str, Any]]], None] = log_messages
     frames_dir: Path = Path("data/frames")
     cameras: Any = None  # the camera registry (loopool.camera); None until a camera is configured
+    llm: Any = (
+        None  # the OpenRouter client (loopool.llm); None = no language model, no words, nothing else changes
+    )
+    words: Any = None  # background tips and commentary for each shot (loopool.llm.words.Words)
+    ask_limits: Any = None  # who may ask the referee how often (loopool.llm.ask.RateLimiter)
 
     def running_cameras(self) -> set[str]:
         return set(self.cameras.running_tables()) if self.cameras else set()
@@ -107,4 +112,22 @@ def build_runtime(settings: Settings | None = None, **overrides: Any) -> Runtime
     if url.startswith("sqlite:///") and not url.startswith("sqlite:////") and not url.endswith(":memory:"):
         url = f"sqlite:///{REPO_ROOT / url.removeprefix('sqlite:///')}"  # relative paths are from the repository
     store = overrides.pop("store", None) or Store(url)
-    return Runtime(settings=settings, store=store, frames_dir=settings.data_path / "frames", **overrides)
+    rt = Runtime(settings=settings, store=store, frames_dir=settings.data_path / "frames", **overrides)
+    if rt.llm is None and settings.llm_enabled:
+        attach_llm(rt)
+    return rt
+
+
+def attach_llm(rt: Runtime, client: Any = None) -> Runtime:
+    """Give the runtime a language model (from the settings, or the `client` a test passes): tips, commentary, asking."""
+    from ..llm.ask import RateLimiter
+    from ..llm.openrouter import OpenRouterClient
+    from ..llm.words import Words
+
+    s = rt.settings
+    rt.llm = client or OpenRouterClient(
+        s.openrouter_api_key, s.openrouter_model, base_url=s.openrouter_base_url, timeout=s.llm_timeout
+    )
+    rt.words = Words(rt.llm, rt.store, rt.hub.publish, lambda: rt.clock())
+    rt.ask_limits = RateLimiter()
+    return rt

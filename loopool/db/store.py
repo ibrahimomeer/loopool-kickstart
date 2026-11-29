@@ -108,6 +108,18 @@ class Store:
             assert row.id is not None
             return row.id
 
+    def add_words(self, row_id: int, **words: str) -> None:
+        """Keep the language model's words for a shot (`tip`, `say`) beside its record. Words only: nothing else changes."""
+        with self.lock, Session(self.engine) as session:
+            row = session.get(ShotRow, row_id)
+            if row is None:
+                return
+            record = dict(row.record or {})
+            record["words"] = {**record.get("words", {}), **words}
+            row.record = record  # a new object, so the JSON column is seen to have changed
+            session.add(row)
+            session.commit()
+
     def shots(self, table_id: str | None = None, game_id: str | None = None) -> list[dict[str, Any]]:
         with self.lock, Session(self.engine) as session:
             q = select(ShotRow).order_by(ShotRow.id)  # type: ignore[arg-type]

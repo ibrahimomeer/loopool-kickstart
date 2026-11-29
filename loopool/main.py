@@ -38,6 +38,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         rt.cameras = CameraRegistry(rt)
     yield
     rt.cameras.stop_all()
+    if rt.words is not None:
+        rt.words.close()
 
 
 def create_app(runtime: Runtime | None = None) -> FastAPI:
