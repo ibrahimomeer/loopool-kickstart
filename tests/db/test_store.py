@@ -121,3 +121,63 @@ def test_undo_snapshots_are_stored_and_come_back():
         assert out.ok
     v = store.read()
     assert v.tables[0].game.shots == [] and len(v.undo["T1"]) == 1
+
+
+# ------------------------------------------------------------------ ratings (Phase 7)
+def test_glicko_ratings_survive_a_restart_to_the_last_bit(tmp_path):
+    url = f"sqlite:///{tmp_path}/venue.db"
+    store = Store(url)
+    with store.transaction() as v:
+        handle(v, "start_match", {"table": "T1", "players": "Lee, Sam"}, NOW)
+        handle(v, "end_match", {"table": "T1", "winner": "Lee"}, NOW + 1000)
+        before = {p.name: (p.rating, p.rd, p.vol, p.rated_at, p.w, p.l) for p in v.players.values()}
+    store.engine.dispose()
+    again = Store(url).read()
+    after = {p.name: (p.rating, p.rd, p.vol, p.rated_at, p.w, p.l) for p in again.players.values()}
+    assert after == before and after["Lee"][0] > 1600 and isinstance(after["Lee"][0], float)
+    assert after["Lee"][3] == NOW + 1000
+
+
+def test_a_database_made_before_glicko_2_gains_the_columns_and_keeps_its_players(tmp_path):
+    url = f"sqlite:///{tmp_path}/old.db"
+    store = Store(url)
+    with store.transaction() as v:
+        handle(v, "start_match", {"table": "T3", "players": "Kim, Pat"}, NOW)
+    store.engine.dispose()
+    # make it look like a version-1 database: no rd / vol / rated_at, an Elo-era rating, schema version 1
+    import sqlite3
+
+    db = sqlite3.connect(tmp_path / "old.db")
+    for col in ("rd", "vol", "rated_at"):
+        db.execute(f"ALTER TABLE players DROP COLUMN {col}")
+    db.execute("UPDATE players SET rating = 1234 WHERE name = 'Kim'")
+    db.execute("UPDATE meta SET value = '1' WHERE key = 'schema_version'")
+    db.commit()
+    assert "rd" not in [r[1] for r in db.execute("PRAGMA table_info(players)")]
+    db.close()
+
+    reopened = Store(url)
+    kim = next(p for p in reopened.read().players.values() if p.name == "Kim")
+    assert (kim.rating, kim.rd, kim.vol, kim.rated_at) == (
+        1234,
+        350.0,
+        0.06,
+        None,
+    )  # kept, with new-player uncertainty
+    with reopened.transaction() as v:  # and it can be rated and saved
+        handle(v, "start_match", {"table": "T1", "players": "Kim, Lee"}, NOW + 5000)
+        handle(v, "end_match", {"table": "T1", "winner": "Kim"}, NOW + 6000)
+    assert next(p for p in reopened.read().players.values() if p.name == "Kim").rating > 1234
+    from sqlmodel import Session
+
+    from loopool.db.models import Meta
+
+    with Session(reopened.engine) as session:
+        assert session.get(Meta, "schema_version").value == 2
+
+
+def test_adding_missing_columns_is_idempotent_and_touches_nothing_else(tmp_path):
+    from loopool.db.store import add_missing_columns
+
+    store = Store(f"sqlite:///{tmp_path}/v.db")
+    assert add_missing_columns(store.engine) == []

@@ -167,3 +167,29 @@ To try it without a key or any network, run a stand-in server that speaks the ch
 `tests/llm/test_openrouter.py`). Tests: `tests/llm` (client, facts, words, and `test_no_influence.py`, which plays a game with
 no model, a dead one and a hostile one and requires the same result), `tests/api/test_ask_api.py` and
 `tests/replay/test_demo_llm.py` (the whole demo with the model down).
+
+## Ratings (Phase 7)
+
+Glicko-2: everyone starts at 1500 (RD 350, volatility 0.06) and a rating is "provisional" until its uncertainty (RD) is at or
+below 110. Every finished *rated* game (Table 1, or a table with a camera running) updates both players at once; unrated games
+move nothing. Time away makes a rating less sure again, in steps of one rating period. Change the numbers in `.env`
+(`RATING_TAU`, `RATING_PROVISIONAL_RD`, `RATING_PERIOD_DAYS`); the starting values are the published defaults.
+
+```python
+from loopool.ratings import glicko2 as gl
+
+winner, loser = gl.rate_game(
+    gl.Rating(1500, 200, 0.06), gl.Rating(1400, 30, 0.06), winner_idle=0.0, loser_idle=3.0
+)
+gl.win_probability(winner, loser)  # the chance the first beats the second, both uncertainties included
+gl.is_provisional(winner)  # RD above 110?
+```
+
+```
+loopool/ratings/glicko2.py   the maths (pure functions)           loopool/ratings/scale.py    the number a screen shows
+loopool/ratings/system.py    what the venue calls: Glicko2System (start values, rate a game, provisional, win chance)
+```
+The venue holds its rating system in `RuleOptions.ratings`; `tests/domain/legacy_elo.py` is the old Elo, used only by the golden
+tests that prove the rest of the venue against the original engine. Tests: `tests/ratings` (the paper's worked example,
+properties, a bisection cross-check), `tests/domain/test_ratings_venue.py` (a game, time away, undo, win chances),
+`tests/api/test_ratings_api.py` and the rating tests in `tests/db/test_store.py` (restart, and an old database gaining its columns).

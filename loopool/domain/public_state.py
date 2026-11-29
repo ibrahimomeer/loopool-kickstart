@@ -13,7 +13,6 @@ from .lifecycle import (
     CHECKIN_SEC,
     MAX_WINS,
     MIN,
-    START_RATING,
     etas,
     is_refereed,
     side_of,
@@ -34,13 +33,26 @@ def _seat_pub(s: VenueState, seat: Seat | None, t: TableState, side: str, now: i
         left = max(0, js_round((CHECKIN_SEC * 1000 - (now - seat.called_at)) / 1000))
     return {
         "name": seat.name,
-        "rating": player.rating if player else START_RATING,
+        "rating": s.ratings.display(player) if player else s.ratings.start_rating(),
+        "provisional": s.ratings.provisional(player, now) if player else True,
         "present": bool(seat.present),
         "real": bool(seat.real),
         "ticket": seat.ticket or None,
         "checkinLeft": left,
         "streak": t.streak if side == "champ" else 0,
     }
+
+
+def _win_prob(s: VenueState, t: TableState, now: int) -> dict[str, int] | None:
+    """The chance (in whole percent, adding up to 100) that each side wins, once both seats are taken."""
+    if not (t.champ and t.challenger):
+        return None
+    a, b = s.players.get(t.champ.pid), s.players.get(t.challenger.pid)
+    p = s.ratings.win_probability(a, b, now) if a and b else None
+    if p is None:
+        return None
+    champ = js_round(100 * p)
+    return {"champ": champ, "challenger": 100 - champ}
 
 
 def _table_pub(s: VenueState, t: TableState, now: int) -> dict[str, Any]:
@@ -73,6 +85,7 @@ def _table_pub(s: VenueState, t: TableState, now: int) -> dict[str, Any]:
         "frameAt": t.frame_at or None,
         "practice": t.practice or None,
         "canUndo": bool(s.undo.get(t.id)),
+        "winProb": _win_prob(s, t, now),
     }
     if g:
         game = {
@@ -92,13 +105,14 @@ def _table_pub(s: VenueState, t: TableState, now: int) -> dict[str, Any]:
     return pub
 
 
-def _leaderboard(s: VenueState) -> list[dict[str, Any]]:
+def _leaderboard(s: VenueState, now: int) -> list[dict[str, Any]]:
     rows = []
     for pid, p in s.players.items():
         n = p.w + p.l
         rows.append(
             {
-                "pid": pid, "name": p.name, "rating": p.rating, "w": p.w, "l": p.l, "matches": n,
+                "pid": pid, "name": p.name, "rating": s.ratings.display(p), "w": p.w, "l": p.l, "matches": n,
+                "provisional": s.ratings.provisional(p, now), "rd": s.ratings.deviation(p, now),
                 "winRate": js_round(100 * p.w / n) if n else None, "shots": p.shots,
                 "avgShot": js_round(p.score_sum / p.shots) if p.shots else None,
                 "fouls": p.fouls, "best": p.best, "badges": [],
@@ -139,7 +153,7 @@ def public_state(
                 "position": waiting_position(s, q),
             }
         )  # fmt: skip
-    board = _leaderboard(s)
+    board = _leaderboard(s, now)
     pname = str(player or "").strip().lower()
     mi = next((i for i, r in enumerate(board) if r["name"].lower() == pname), -1) if pname else -1
     my = None
@@ -178,7 +192,10 @@ def public_state(
         player_row = s.players.get(q.pid)
         out["me"] = {
             "ticket": q.ticket, "name": q.name, "pid": q.pid, "emailOn": bool(q.email), "gameType": q.game_type,
-            "refOnly": q.ref_only, "status": q.status, "rating": player_row.rating if player_row else START_RATING,
+            "refOnly": q.ref_only, "status": q.status,
+            "rating": s.ratings.display(player_row) if player_row else s.ratings.start_rating(),
+            "provisional": s.ratings.provisional(player_row, now) if player_row else True,
+            "rd": s.ratings.deviation(player_row, now) if player_row else None,
             "position": waiting_position(s, q), "eta": eta.get(q.ticket) or None, "table": t.id if t else None,
             "side": side_of(t, q), "result": q.result or None,
             "texts": [{"at": n["at"], "text": n["text"]} for n in reversed([n for n in s.outbox if n["ticket"] == q.ticket][-4:])],

@@ -20,6 +20,8 @@ from ..db.store import Store
 from ..domain.actions import BAR_ACTIONS, STAFF_ACTIONS, Outcome, handle
 from ..domain.public_state import public_state
 from ..domain.rules.types import DEFAULT_OPTIONS, RuleOptions
+from ..ratings.glicko2 import GlickoConfig
+from ..ratings.system import Glicko2System
 from .hub import Hub
 
 log = logging.getLogger("loopool")
@@ -88,6 +90,7 @@ class Runtime:
 
     def refuse(self, message: str, code: int, params: dict[str, Any]) -> Outcome:
         venue = self.store.read()
+        venue.ratings = self.options.ratings
         live = self.running_cameras()
         for t in venue.tables:
             t.camera_on = t.id in live
@@ -97,6 +100,9 @@ class Runtime:
     def state(self, ticket: str | None = None, player: str | None = None) -> dict[str, Any]:
         """The public state for one viewer, without changing anything."""
         venue = self.store.read()
+        venue.ratings = (
+            self.options.ratings
+        )  # how this venue shows ratings (the stored venue holds only the numbers)
         live = self.running_cameras()
         for t in venue.tables:
             t.camera_on = t.id in live
@@ -112,10 +118,21 @@ def build_runtime(settings: Settings | None = None, **overrides: Any) -> Runtime
     if url.startswith("sqlite:///") and not url.startswith("sqlite:////") and not url.endswith(":memory:"):
         url = f"sqlite:///{REPO_ROOT / url.removeprefix('sqlite:///')}"  # relative paths are from the repository
     store = overrides.pop("store", None) or Store(url)
+    overrides.setdefault("options", RuleOptions(ratings=ratings_from(settings)))
     rt = Runtime(settings=settings, store=store, frames_dir=settings.data_path / "frames", **overrides)
     if rt.llm is None and settings.llm_enabled:
         attach_llm(rt)
     return rt
+
+
+def ratings_from(settings: Settings) -> Glicko2System:
+    return Glicko2System(
+        GlickoConfig(
+            tau=settings.rating_tau,
+            provisional_rd=settings.rating_provisional_rd,
+            period_days=settings.rating_period_days,
+        )
+    )
 
 
 def attach_llm(rt: Runtime, client: Any = None) -> Runtime:

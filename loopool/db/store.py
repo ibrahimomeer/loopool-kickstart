@@ -68,10 +68,14 @@ class Store:
         if url.startswith("sqlite"):
             event.listen(self.engine, "connect", _sqlite_pragmas)
         SQLModel.metadata.create_all(self.engine)
+        if url.startswith("sqlite"):
+            add_missing_columns(self.engine)  # a database made by an older version gains the columns it lacks
         self.lock = threading.RLock()
         with self.lock, Session(self.engine) as session:
-            if session.get(Meta, "schema_version") is None:
+            version = session.get(Meta, "schema_version")
+            if version is None:
                 self._write_all(session, new_venue_state(table_count, camera_tables), {})
+            if version is None or version.value != SCHEMA_VERSION:
                 session.merge(Meta(key="schema_version", value=SCHEMA_VERSION))
                 session.commit()
 
@@ -212,6 +216,34 @@ class Store:
             for tid, snaps in d["undo"].items():
                 for i, snap in enumerate(snaps):
                     session.add(UndoRow(table_id=tid, position=i, data=snap))
+
+
+def add_missing_columns(engine: Engine) -> list[str]:
+    """Add to each existing SQLite table the columns the models have and it lacks (new, with their default). The only
+    migration there is: it never changes or removes a column, so an older database opens in a newer version. Returns
+    what it added, as "table.column"."""
+    added: list[str] = []
+    with engine.begin() as conn:
+        for table in SQLModel.metadata.sorted_tables:
+            have = {row[1] for row in conn.exec_driver_sql(f'PRAGMA table_info("{table.name}")')}
+            if not have:
+                continue
+            for col in table.columns:
+                if col.name in have:
+                    continue
+                ddl = f'ALTER TABLE "{table.name}" ADD COLUMN "{col.name}" {col.type.compile(engine.dialect)}'
+                default = getattr(col.default, "arg", None) if col.default is not None else None
+                if isinstance(default, bool):
+                    default = int(default)
+                if isinstance(default, int | float):
+                    ddl += f" DEFAULT {default}"
+                elif isinstance(default, str):
+                    ddl += " DEFAULT '" + default.replace("'", "''") + "'"
+                if not col.nullable and "DEFAULT" not in ddl:
+                    raise RuntimeError(f"cannot add {table.name}.{col.name}: not null and no default")
+                conn.exec_driver_sql(ddl)
+                added.append(f"{table.name}.{col.name}")
+    return added
 
 
 def _natural(table_id: str) -> tuple[str, int]:

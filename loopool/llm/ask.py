@@ -54,6 +54,7 @@ def house_rules(options: RuleOptions = DEFAULT_OPTIONS, camera_tables: list[str]
     lines = [
         queue_rules(),
         _camera_rule(camera_tables or []),
+        options.ratings.describe(),
         f"- The camera referee measures every shot. It calls a foul on its own when it is at least {sure}% sure. "
         "Below that, play pauses and both players vote on their phones. If they disagree, staff decide on the counter tablet. Staff can also undo any call.",
         "- 8-ball, simplified: the table is open until someone legally pots a ball, which sets solids (1-7) or stripes (9-15). "
@@ -117,7 +118,11 @@ def brief(state: dict[str, Any]) -> str:
     tables_by_id = {t["id"]: t for t in state.get("tables", [])}
 
     def seat(s: dict[str, Any] | None) -> str:
-        return f"{s['name']} ({s['rating']})" if s else "open seat"
+        return (
+            f"{s['name']} ({s['rating']}{', provisional' if s.get('provisional') else ''})"
+            if s
+            else "open seat"
+        )
 
     table_lines = []
     for t in state.get("tables", []):
@@ -167,7 +172,7 @@ def brief(state: dict[str, Any]) -> str:
     if me:
         table = tables_by_id.get(me.get("table") or "")
         asker = (
-            f"The person asking is {me['name']} (ticket {me['ticket']}, rating {me['rating']}). Status: {me['status']}"
+            f"The person asking is {me['name']} (ticket {me['ticket']}, rating {me['rating']}{', provisional' if me.get('provisional') else ''}). Status: {me['status']}"
             + (f", #{me['position']} in line" if me.get("position") else "")
             + (
                 f", estimated wait about {me['eta']['min']} min, most likely {me['eta']['table']}"

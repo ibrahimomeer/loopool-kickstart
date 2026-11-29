@@ -480,7 +480,35 @@ Original scope:
 - `llm/openrouter.py` (httpx, timeout, never raises into the pipeline): 1-2 short coaching tips from the ShotRecord numbers, async and cached on the shot. Same module for the **commentator** line and **Ask the referee** (house rules generated from config + live board brief), if you say yes (decision 5). Failure → the system behaves exactly as before, no tip.
 - **Tests:** mocked OpenRouter (success, timeout, garbage), "LLM down" run of the whole replay, a test asserting that no LLM output can change a foul/pot/score.
 
-### Phase 7: Glicko-2 ratings
+### Phase 7: Glicko-2 ratings — DONE
+
+**What was built:**
+- `loopool/ratings/glicko2.py`: Glicko-2 as pure functions (rating, RD, volatility; the paper's steps including the Illinois volatility solver), `inflate` (idle time grows the RD, capped at the starting 350), `update` (one rating period), `rate_game` (both players from their pre-game values), `win_probability` (both RDs folded in, Glickman's match prediction) and `is_provisional`. Defaults: start 1500 / RD 350 / volatility 0.06, tau 0.5, provisional while RD > 110, an RD floor of 30, a rating period of one day. `scale.py` is the display layer (the rounded rating, for now); `system.py` is the interface the venue uses (`Glicko2System`: starting values, rate a finished game, what the screens show, a sentence for the referee).
+- **In the venue:** a `Player` has `rating`, `rd`, `vol` and `rated_at`; `finish_game` hands a finished *rated* game to `s.ratings.rate_game`, which updates both players and returns the two displayed changes. `RuleOptions.ratings` chooses the system (Glicko-2 by default, from `RATING_TAU`, `RATING_PROVISIONAL_RD`, `RATING_PERIOD_DAYS` in `.env`). Undo restores the players' whole record, so a finished game's rating, RD, volatility and last-game time come back exactly.
+- **On the wire** (extra keys the old UI ignores): `provisional` and `rd` on leaderboard rows, `me`, `my` and each seat; `winProb` on each table (`{"champ": 62, "challenger": 38}`, whole percent) once both seats are taken. `rating` is still a whole number.
+- **Database:** `players` gains `rd`, `vol`, `rated_at` and a float `rating`; `Store` now adds any column the models have and an older file lacks (the only migration there is: it never changes or removes a column), so a version-1 database opens and keeps its players.
+- The referee's house rules describe the rating system from its own settings (start rating, the provisional threshold).
+
+**Result:**
+- **The published worked example reproduces:** 1500 / 200 / 0.06 against 1400/30 (win), 1550/100 and 1700/300 (losses) gives 1464.06 / 151.52 / 0.05999 (`tests/ratings`). The volatility solver is also checked against a plain bisection, and the first game of two new players is worked out by hand in the test (+162.3 and -162.3, RD 290.3).
+- **The old proof still holds for everything else.** The 224-request golden test now runs with the old Elo supplied as the rating system from the *tests* (`tests/domain/legacy_elo.py`; the app has no Elo any more) and ignores only the three keys the new screens add. All 14 flows still answer identically.
+- **How it behaves:** a new player alternating wins and losses against an established one is no longer provisional after 10 games; two new players only playing each other take about 14. A player who is away comes back less sure (after a year, provisional again) and their next result moves them more. Undoing a finished game restores everything bit for bit (tested for one and for several games back).
+- Tests: 40 new ones (669 in all): `tests/ratings` (the maths), `tests/domain/test_ratings_venue.py`, `tests/api/test_ratings_api.py` and the rating tests in `tests/db/test_store.py`.
+
+**Decisions made while building (all reversible, per the plan's defaults):**
+- **The old Elo's extras are gone:** no bonus for balls left, no nudge from shot scores. Glicko-2 only knows who won. (Shot scores still show on the screens and still feed the shot statistics and badges.)
+- **One game = one update, with idle time turned into fractional rating periods** (the plan's design note). The period is one day.
+- **Players already in a database keep their old number** (Elo-era, around 1200) but start with a new player's uncertainty, so they move fast at first. Nobody has a production database yet.
+- **The leaderboard is still ordered by the rating shown**, provisional or not, as before. Ranking by a conservative number (rating minus twice the RD) would stop one lucky new player from topping the board; it is a one-line change if you want it.
+
+**Known limits (not hidden):**
+- **The old UI still says "Everyone starts at 1200" and "Elo rating"** (two screens in `player.js`), and shows neither the provisional mark nor the win chance. That needs a small UI change; I have not made it without your OK (the plan flagged it). Until then the numbers are right and those two sentences are wrong. README.md and API.md still describe Elo too: they are rewritten in Phase 9.
+- **Volatility hardly moves when games are rated one at a time** (it stays within a few thousandths of 0.06), as the maths gives: it is only a signal over batches. It is kept for fidelity and costs nothing.
+- **The rating period (one day) is a first guess.** A player who comes once a week and plays one game settles around RD 100, just under the provisional line; three or four games a night gets them to about 70. A longer period (`RATING_PERIOD_DAYS=7`) makes absences count for less.
+- **There is no rating-history table yet**: the last 20 results (with each change) are kept, and undo covers the last 8 per table. A full history for charts is a small addition if wanted.
+- **Staff-ended games count** (as before): ending a match by hand rates it like any other result.
+
+Original scope:
 - `ratings/glicko2.py` (rating, RD, volatility), per game. Unit-tested against **Glickman's published worked example** (1500/200/0.06 vs 1400/30, 1550/100, 1700/300 → ≈1464.06 / 151.52 / 0.05999). Provisional while RD > 110 (Lichess convention, configurable). Win probability per match using the Glicko-2 expectation with both players' RD folded in (the plain `1/(1+10^((opp-you)/400))` shown when RD is unknown). `ratings/scale.py` = display conversion layer (identity at first; a FargoRate-like mapping can be added later).
 - Design note: Glicko-2 is defined over rating *periods*. I will apply it per game and inflate RD by idle time, documented and tested. Old Elo's margin and shot-score bonuses go away (decision to confirm: they are not part of Glicko-2).
 - Undo of a finished game must restore rating, RD and volatility.

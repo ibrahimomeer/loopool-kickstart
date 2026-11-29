@@ -11,6 +11,8 @@ import math
 from dataclasses import asdict, dataclass, field
 from typing import Any, Literal
 
+from ...ratings.system import Glicko2System, RatingSystem
+
 Side = Literal["champ", "challenger"]
 SIDES: tuple[Side, ...] = ("champ", "challenger")
 GAME_TYPES = ("8-ball", "9-ball", "10-ball")
@@ -86,6 +88,9 @@ class RuleOptions:
     # immediate foul; "off": not checked. Never applies on the break.
     no_rail_foul: str = "review"
     undo_depth: int = 8
+    # How a finished rated game changes the two players, and what the screens show of a rating. Glicko-2 by default; the
+    # golden tests supply the OLD Elo (tests/domain/legacy_elo.py) to prove the port of everything else.
+    ratings: RatingSystem = field(default_factory=Glicko2System)
 
     @classmethod
     def legacy(cls) -> RuleOptions:

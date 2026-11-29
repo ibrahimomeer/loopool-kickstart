@@ -13,9 +13,9 @@ import copy
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
+from ..ratings.system import Glicko2System, RatingSystem
 from .rules.types import Game
 
-START_RATING = 1200
 HISTORY_KEEP = 20
 FEED_KEEP = 40
 OUTBOX_KEEP = 40
@@ -28,7 +28,12 @@ ACTIVE_STATUSES = ("waiting", "called", "playing")
 class Player:
     pid: str
     name: str
-    rating: int = START_RATING
+    # The rating system's three numbers (Glicko-2: rating, deviation, volatility) and when the last rated game was. A new
+    # player is made with `VenueState.new_player`, which asks the rating system for its starting values.
+    rating: float = 1500.0
+    rd: float = 350.0
+    vol: float = 0.06
+    rated_at: int | None = None
     w: int = 0
     l: int = 0  # noqa: E741
     shots: int = 0  # shots with a score
@@ -107,6 +112,15 @@ class VenueState:
     finished: int = 0
     undo: dict[str, list[dict[str, Any]]] = field(default_factory=dict)  # table id -> snapshots, newest last
     base: str = ""  # the public URL, for the links in messages
+
+    def __post_init__(self) -> None:
+        # Not data (never saved, never in a snapshot's dict): how ratings work. `handle` sets it from the options.
+        self.ratings: RatingSystem = Glicko2System()
+
+    def new_player(self, pid: str, name: str) -> Player:
+        p = Player(pid=pid, name=name, **self.ratings.start_fields())
+        self.players[pid] = p
+        return p
 
     def table(self, table_id: str) -> TableState | None:
         return next((t for t in self.tables if t.id == table_id), None)

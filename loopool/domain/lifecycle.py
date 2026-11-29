@@ -1,8 +1,8 @@
 """A table's life: the queue calls two players, they check in, a game starts, it finishes, the winner stays on.
 
-A port of the old engine's `settle`, `startGame`, `finishGame`, `etas` and rating change, minus the pretend players
-(sim games, auto check-in, auto votes, walk-ins), which were demo fakery. Phase 7 replaces the rating arithmetic
-(Glicko-2) and Phase 8 the queue's choice of who plays whom; the shape of both is deliberately the old one for now.
+A port of the old engine's `settle`, `startGame`, `finishGame` and `etas`, minus the pretend players (sim games, auto
+check-in, auto votes, walk-ins), which were demo fakery. A finished rated game is rated by the venue's rating system
+(`VenueState.ratings`, Glicko-2). Phase 8 replaces the queue's choice of who plays whom; its shape is still the old one.
 
 Everything works on a `VenueState` in place and appends to `notes` the messages that should be delivered by email.
 """
@@ -12,13 +12,13 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from ..ratings.system import GameFacts
 from .rules import engine as rules
-from .rules.types import Finished, Game, Log, Notify, group_of, js_round, other_side
+from .rules.types import Finished, Log, Notify, js_round, other_side
 from .state import (
     ACTIVE_STATUSES,
     HISTORY_KEEP,
     OUTBOX_KEEP,
-    Player,
     Seat,
     TableState,
     Ticket,
@@ -30,7 +30,6 @@ MIN = 60_000
 MAX_WINS = 3  # winner stays on, but at most this many games in a row if someone is waiting
 CHECKIN_SEC = 180
 AVG_GAME_MIN = {"8-ball": 14, "9-ball": 11, "10-ball": 12}
-START_RATING = 1200
 LINK_ACTIONS = ("checkin", "vote", "confirm", "leave")
 
 
@@ -55,7 +54,7 @@ def find_pid(s: VenueState, name: str, create: bool = False) -> str | None:
     if not pid and create:
         s.seq += 1
         pid = f"p_{re.sub(r'[^a-z0-9]+', '', n.lower())}_{s.seq}"
-        s.players[pid] = Player(pid=pid, name=n)
+        s.new_player(pid, n)
     return pid
 
 
@@ -145,32 +144,6 @@ def apply_effects(
             finish_game(s, t, e.winner, now, notes, e.reason)  # type: ignore[arg-type]
 
 
-# ------------------------------------------------------------------ ratings (TEMPORARY: Elo as it was, replaced in Phase 7)
-def rating_change(
-    s: VenueState, g: Game, win: Seat, w_side: str, lose: Seat, l_side: str, loser_left: int
-) -> tuple[int, int]:
-    pw, pl = s.players[win.pid], s.players[lose.pid]
-    e = 1 / (1 + 10 ** ((pl.rating - pw.rating) / 400))
-    mult = 1 + 0.05 * max(0, min(7, loser_left or 0))
-
-    def perf(side: str) -> float:
-        scores = [
-            x.measured["score"] for x in g.shots if x.side == side and x.measured.get("score") is not None
-        ]
-        return sum(scores) / len(scores) if scores else 50.0
-
-    def bonus(v: float) -> float:
-        return max(-5.0, min(5.0, (v - 50) / 10))
-
-    def k(p: Player) -> int:
-        return 48 if (p.w + p.l) < 5 else 32
-
-    return (
-        js_round(k(pw) * (1 - e) * mult + bonus(perf(w_side))),
-        js_round(-k(pl) * (1 - e) * mult + bonus(perf(l_side))),
-    )
-
-
 # ------------------------------------------------------------------ games start and finish
 def start_game(s: VenueState, t: TableState, now: int) -> None:
     assert t.champ and t.challenger
@@ -210,13 +183,9 @@ def finish_game(
     win, lose = getattr(t, win_side), getattr(t, lose_side)
     delta = loss_delta = 0
     if t.game_rated and win.pid in s.players and lose.pid in s.players:
-        loser_left = 0
-        if g.mode == "camera" and g.game_type == "8-ball":
-            lg = g.groups.get(lose_side)
-            loser_left = len([b for b in g.on_table if group_of(b) == lg]) if lg else 7
-        delta, loss_delta = rating_change(s, g, win, win_side, lose, lose_side, loser_left)
-        s.players[win.pid].rating += delta
-        s.players[lose.pid].rating += loss_delta
+        delta, loss_delta = s.ratings.rate_game(
+            s.players[win.pid], s.players[lose.pid], GameFacts(g, win_side, lose_side), now
+        )
         s.players[win.pid].w += 1
         s.players[lose.pid].l += 1
     s.finished += 1
@@ -252,7 +221,7 @@ def finish_game(
             "opponent": win.name,
             "delta": loss_delta,
             "rated": t.game_rated,
-            "rating": s.players[lose.pid].rating if lose.pid in s.players else None,
+            "rating": s.ratings.display(s.players[lose.pid]) if lose.pid in s.players else None,
             "table": t.name,
         }
         text_ticket(
@@ -268,7 +237,7 @@ def finish_game(
             "opponent": lose.name,
             "delta": delta,
             "rated": t.game_rated,
-            "rating": s.players[win.pid].rating if win.pid in s.players else None,
+            "rating": s.ratings.display(s.players[win.pid]) if win.pid in s.players else None,
             "table": t.name,
             "streak": t.streak,
             "stayOn": True,

@@ -144,7 +144,7 @@ def test_the_result_flows_into_ratings_history_and_the_leaderboard_when_staff_en
     ).json()
     assert done["ok"] and done["recent"][0]["winner"] == "Lee" and done["recent"][0]["rated"] is True
     board = {r["name"]: r for r in done["leaderboard"]}
-    assert board["Lee"]["rating"] > 1200 > board["Sam"]["rating"]
+    assert board["Lee"]["rating"] > 1500 > board["Sam"]["rating"]
     assert (
         board["Lee"]["shots"] == 9 and board["Sam"]["shots"] == 2 and board["Lee"]["avgShot"] is not None
     )  # shot stats from the scores

@@ -133,9 +133,11 @@ def test_games_are_rated_only_on_a_camera_table():
     handle(s, "start_match", {"table": "T3", "players": "Kim, Pat"}, NOW)  # the same game type, but no camera
     handle(s, "end_match", {"table": "T1", "winner": "Lee"}, NOW + 1)
     handle(s, "end_match", {"table": "T3", "winner": "Kim"}, NOW + 2)
-    assert s.players["p_lee_102"].rating > 1200 and s.players["p_sam_103"].rating < 1200
+    assert s.players["p_lee_102"].rating > 1500 and s.players["p_sam_103"].rating < 1500
     assert (
-        s.players["p_kim_105"].rating == 1200 and s.players["p_kim_105"].w == 0
+        s.players["p_kim_105"].rating == 1500
+        and s.players["p_kim_105"].rd == 350
+        and s.players["p_kim_105"].w == 0
     )  # an unrated table moves no rating
 
 

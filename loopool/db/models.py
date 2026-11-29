@@ -16,7 +16,7 @@ from typing import Any
 from sqlalchemy import JSON, Column
 from sqlmodel import Field, SQLModel
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2  # 2: players have rd, vol and rated_at (Glicko-2); older databases get the columns added
 
 
 class Meta(SQLModel, table=True):
@@ -30,7 +30,10 @@ class PlayerRow(SQLModel, table=True):
     __tablename__ = "players"
     pid: str = Field(primary_key=True)
     name: str = Field(index=True)
-    rating: int = 1200
+    rating: float = 1500.0
+    rd: float = 350.0
+    vol: float = 0.06
+    rated_at: int | None = None
     w: int = 0
     l: int = 0  # noqa: E741
     shots: int = 0

@@ -26,7 +26,7 @@ from .rules.types import (
     RuleOptions,
     ShotInput,
 )
-from .state import UNDO_DEPTH, Player, Seat, TableState, Ticket, VenueState, log_feed
+from .state import UNDO_DEPTH, Seat, TableState, Ticket, VenueState, log_feed
 from .venue import read_json, venue_action
 
 STAFF_ACTIONS = (
@@ -79,6 +79,7 @@ def handle(
     now: int,
     options: RuleOptions = DEFAULT_OPTIONS,
 ) -> Outcome:
+    s.ratings = options.ratings
     notes: list[dict[str, Any]] = []
     fin_before = s.finished
     extra: dict[str, Any] = {}
@@ -318,7 +319,7 @@ def _join(s: VenueState, p: dict[str, Any], now: int, notes: list[dict[str, Any]
         return active.ticket
     if not pid:
         pid = f"p_{re.sub(r'[^a-z0-9]+', '', name.lower())}_{s.seq + 1}"
-        s.players[pid] = Player(pid=pid, name=name)
+        s.new_player(pid, name)
     s.seq += 1
     ticket = f"A{s.seq}"
     s.queue.append(
@@ -399,6 +400,7 @@ def camera_shot(
     g = t.game
     if g is None:
         raise RuleError(f"The camera is not following a game on {t.name} right now.", 409)
+    s.ratings = options.ratings
     push_undo(s, t)
     try:
         res = rules.apply_shot(g, ev, now, options)

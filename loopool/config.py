@@ -26,6 +26,11 @@ class Settings(BaseSettings):
         8.0  # seconds to wait for one answer before giving up (the system carries on without it)
     )
 
+    # Ratings (Glicko-2). The starting values are the published defaults; these three are the ones worth tuning.
+    rating_tau: float = 0.5  # how fast a player's volatility may change (0.3 to 1.2; lower = steadier)
+    rating_provisional_rd: float = 110.0  # a rating is "provisional" while its uncertainty is above this
+    rating_period_days: float = 1.0  # idle time grows a rating's uncertainty by this much per period
+
     # Security
     staff_pin: str = ""
 

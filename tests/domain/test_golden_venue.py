@@ -1,11 +1,13 @@
 """The venue layer against the ORIGINAL engine: the queue, check-in, games with real tickets, results and ratings,
 staff actions, undo, accounts, the bar profile and events. `fixtures/old_venue_golden.json` holds the complete public
-state the old engine answered with after every request of 12 flows (175 requests), recorded from an empty venue (the old
-engine's pretend players are not part of the new system). The Python `handle` must answer identically."""
+state the old engine answered with after every request of 14 flows (224 requests), recorded from an empty venue (the old
+engine's pretend players are not part of the new system). The Python `handle` must answer identically, with the old Elo
+supplied as the rating system (the app itself rates with Glicko-2) and without the three keys the new screens add."""
 
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -14,8 +16,23 @@ from loopool.domain.actions import handle
 from loopool.domain.rules.types import RuleOptions
 from loopool.domain.state import new_venue_state
 
+from .legacy_elo import LegacyElo
+
+# The old engine rated with Elo (tests/domain/legacy_elo.py supplies it here), and its screens did not know about the
+# provisional mark, the RD or win chances that the rating system now adds. Those three keys are the only difference.
+OLD_OPTIONS = replace(RuleOptions.legacy(), ratings=LegacyElo())
+NEW_KEYS = {"provisional", "rd", "winProb"}
+
 GOLDEN = json.loads((Path(__file__).parent / "fixtures" / "old_venue_golden.json").read_text())
 NOW = GOLDEN["now"]
+
+
+def without_new_keys(v):
+    if isinstance(v, dict):
+        return {k: without_new_keys(x) for k, x in v.items() if k not in NEW_KEYS}
+    if isinstance(v, list):
+        return [without_new_keys(x) for x in v]
+    return v
 
 
 def first_difference(a, b, path="response"):
@@ -55,8 +72,8 @@ def test_the_python_venue_answers_exactly_like_the_old_engine(scenario):
             params["ticket"] = q.ticket if q else "NONE"
         if step["action"] == "shot" and step["event"] is not None:
             params["event"] = json.dumps(step["event"])
-        out = handle(s, step["action"], params, NOW + step["at"], RuleOptions.legacy())
-        diff = first_difference(step["response"], json.loads(json.dumps(out.response)))
+        out = handle(s, step["action"], params, NOW + step["at"], OLD_OPTIONS)
+        diff = first_difference(step["response"], without_new_keys(json.loads(json.dumps(out.response))))
         assert diff is None, f"{scenario['name']} step {n} ({step['action']} {step['params']}): {diff}"
         assert len(out.notify) == step["notifyCount"], f"step {n}: messages to email"
         finished = json.loads(json.dumps(out.finished)) if out.finished else None

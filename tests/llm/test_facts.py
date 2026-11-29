@@ -116,12 +116,20 @@ def test_changing_an_option_changes_what_the_referee_is_told():
     assert "goes back on the foot spot" not in r
 
 
-def test_the_house_rules_never_claim_the_model_or_the_camera_checks_what_it_does_not():
-    r = ask.house_rules()
-    assert "Not checked by the camera: double hits and balls touched by hand" in r
-    assert (
-        "Elo" not in r and "Glicko" not in r
-    )  # the rating system changes in Phase 7; the rules text must not name it
+def test_the_house_rules_never_claim_the_camera_checks_what_it_does_not():
+    assert "Not checked by the camera: double hits and balls touched by hand" in ask.house_rules()
+
+
+def test_the_rating_rules_come_from_the_rating_systems_own_settings():
+    from loopool.ratings.glicko2 import GlickoConfig
+    from loopool.ratings.system import Glicko2System
+
+    r = ask.house_rules(RuleOptions())
+    assert "Glicko-2" in r and "starts at 1500" in r and "above 110 points" in r and "Elo" not in r
+    custom = ask.house_rules(
+        RuleOptions(ratings=Glicko2System(GlickoConfig(start_rating=1000, provisional_rd=150)))
+    )
+    assert "starts at 1000" in custom and "above 150 points" in custom
 
 
 # ------------------------------------------------------------------ the live board
