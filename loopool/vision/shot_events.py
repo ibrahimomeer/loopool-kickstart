@@ -2,7 +2,7 @@
 
 Pure functions over `frames`, a list of (t, [TrackedBall]) covering the shot. The segmenter (shots.py) calls them.
 
-Why they are written the way they are (lessons from the demo video, see PLAN.md Phase 3):
+Why they are written the way they are (lessons from the demo video, see CHANGELOG.md Phase 3):
   * Track ids are NOT stable through a hard shot, but a ball sitting still keeps its identity. So "which ball was
     hit / potted" is read from the resting snapshots BEFORE the shot, never from a track in motion.
   * The tracker holds ghost tracks on the cue stick, hand and arm, which also skew its live ball count. So a shot

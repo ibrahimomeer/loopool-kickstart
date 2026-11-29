@@ -1,12 +1,12 @@
-// Generates old_engine_golden.json: what the ORIGINAL engine (source/src/engine.js) does for a set of games.
+// Generates old_engine_golden.json: what the ORIGINAL engine (fixtures/legacy/engine.js, a frozen copy) does for a set of games.
 // The Python rules engine (loopool/domain/rules) must reproduce it; tests/domain/test_golden.py checks that.
 //
 //   node tests/domain/fixtures/generate_golden.js
 //
-// This is a one-off. The fixture is committed, so the tests never need Node. The old engine is deleted in Phase 9
-// (with n8n), after which this script can no longer run and the JSON is frozen: do not try to regenerate it then.
+// This is a one-off. The fixture is committed, so the tests never need Node. The frozen copy of the old engine in
+// fixtures/legacy/ is only here so that the fixture can be audited and regenerated.
 const fs = require('fs'), vm = require('vm'), path = require('path');
-const SRC = path.join(__dirname, '..', '..', '..', 'source', 'src');
+const SRC = path.join(__dirname, 'legacy');
 const code = ['engine.js', 'script.js'].map(f => fs.readFileSync(path.join(SRC, f), 'utf8')).join('\n');
 const ctx = vm.createContext({ console, Math, Date, JSON });
 vm.runInContext(code + '\nthis.__api = { handle, seedState, buildScript };', ctx);

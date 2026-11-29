@@ -12,6 +12,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 
 from . import __version__
 from .api import calibration, pool
@@ -65,6 +66,9 @@ def create_app(runtime: Runtime | None = None) -> FastAPI:
     app.include_router(calibration.router)
     app.include_router(pool.router)
     app.include_router(camera_api.router)
+    # the app's own stylesheet and scripts (web/index.html is served at / and /pool-app)
+    app.mount("/css", StaticFiles(directory=WEB_DIR / "css"), name="css")
+    app.mount("/js", StaticFiles(directory=WEB_DIR / "js"), name="js")
     return app
 
 

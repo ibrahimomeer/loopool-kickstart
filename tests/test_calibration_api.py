@@ -170,6 +170,19 @@ def test_source_info(with_source):
     assert j["info"]["duration_s"] == pytest.approx(2.0)
 
 
+def test_the_source_says_whether_saved_detections_sit_beside_the_recording(with_source, tmp_path):
+    assert with_source.get("/api/tables/T1/source").json()["detections"] is None
+    (tmp_path / "cam.detections.json.gz").write_bytes(b"x")  # (only its presence matters here)
+    got = with_source.get("/api/tables/T1/source").json()
+    assert got["detections"] == str(tmp_path / "cam.detections.json.gz")
+    assert (
+        with_source.put("/api/tables/T1/source", json={"kind": "file", "path": got["source"]["path"]}).json()[
+            "detections"
+        ]
+        == got["detections"]
+    )
+
+
 def test_frame_is_a_jpeg_at_the_original_size(with_source):
     r = with_source.get("/api/tables/T1/calibration/frame.jpg", params={"t": 1.0})
     assert r.status_code == 200 and r.headers["content-type"] == "image/jpeg"

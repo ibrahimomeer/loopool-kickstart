@@ -1,7 +1,7 @@
 """Phase 5b end to end on the demo video: recorded detections -> tracker -> shot segmenter -> rules -> SQLite -> API.
 
 A staff member starts Lee against Sam on Table 1, the table's camera replays the demo recording, and the screens'
-own endpoint (`/pool?action=state`) shows the game the camera refereed: Lee breaks, Sam takes stripes with the 13, Lee
+own endpoint (`/api/state`) shows the game the camera refereed: Lee breaks, Sam takes stripes with the 13, Lee
 takes solids, clears them and pots the 8. The same venue is then reopened from the database file.
 """
 
@@ -56,9 +56,9 @@ def played(tmp_path_factory):
     frames, _ = load_detections(detections)
     client = TestClient(app)
     with client:
-        r = client.get(
-            "/pool",
-            params={"action": "start_match", "table": "T1", "players": "Lee, Sam", "gameType": "8"},
+        r = client.post(
+            "/api/pool/start_match",
+            json={"table": "T1", "players": "Lee, Sam", "gameType": "8"},
             headers=HEAD,
         ).json()
         assert r["ok"] and r["tables"][0]["game"]["mode"] == "camera"
@@ -74,7 +74,7 @@ def played(tmp_path_factory):
 
 
 def state(client):
-    return client.get("/pool", params={"action": "state"}).json()
+    return client.post("/api/pool/state", json={}).json()
 
 
 def test_the_camera_played_the_whole_game_for_the_players(played):
@@ -139,9 +139,7 @@ def test_the_screens_were_told_about_every_shot_as_it_happened(played):
 
 def test_the_result_flows_into_ratings_history_and_the_leaderboard_when_staff_end_the_match(played):
     client, rt, _, _ = played
-    done = client.get(
-        "/pool", params={"action": "end_match", "table": "T1", "winner": "Lee"}, headers=HEAD
-    ).json()
+    done = client.post("/api/pool/end_match", json={"table": "T1", "winner": "Lee"}, headers=HEAD).json()
     assert done["ok"] and done["recent"][0]["winner"] == "Lee" and done["recent"][0]["rated"] is True
     board = {r["name"]: r for r in done["leaderboard"]}
     assert board["Lee"]["rating"] > 1500 > board["Sam"]["rating"]
@@ -166,7 +164,7 @@ def test_the_camera_snapshot_is_served_after_the_last_shot(played):
     client, rt, _, _ = played
     if not DEMO_VIDEO.is_file():
         pytest.skip("demo.mp4 is not here: no pictures to take snapshots from")
-    r = client.get("/pool-frame", params={"table": "T1", "at": "1"})
+    r = client.get("/api/tables/T1/frame.jpg", params={"at": "1"})
     assert r.status_code == 200 and r.headers["content-type"] == "image/jpeg" and len(r.content) > 5000
     assert state(client)["tables"][0]["frameAt"] is not None
 

@@ -19,7 +19,7 @@ const backBtn = (act, label) => `<button class="backbtn" data-act="${act}"><span
 
 // ---------- which app the address asks for ----------
 function shellRoute(h) {
-  document.body.classList.toggle('served', servedByN8n);
+  document.body.classList.add('served');
   const view = shellView(h); document.body.dataset.app = view; return view;
 }
 function shellView(h) {
@@ -40,17 +40,13 @@ function goRole(role) {
   if (typeof BAPP !== 'undefined') { BAPP.screen = 'home'; BAPP.editing = false; BAPP.sig = {}; }
   if (S.sigs) S.sigs.clear(); const h = role === 'biz' ? '#bar' : role === 'player' ? '#play' : ''; if (location.hash === h || (!h && !location.hash)) route(); else location.hash = h; }
 
-// ---------- the player's profile: name + email, kept on this phone; a password once they've played a game ----------
+// ---------- the player's profile: name + email, kept on this phone; an account (password) once they've played a game.
+// The password is sent once, to make the account or log in; the phone then keeps a token the server gave it, never the password. ----------
 function playerProfile() { return store.get('player', null) || PAPP.mem || null; }
 function savePlayerProfile(p) { PAPP.mem = p; store.set('player', p); }
 function favs() { return store.get('favs', null) || PAPP.favMem || []; }
 function setFavs(list) { PAPP.favMem = list; store.set('favs', list); }
 const validEmail = e => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e);
-async function hashPassword(email, pw) {           // the password never leaves the phone; n8n stores this hash
-  const text = 'loopool|' + email.trim().toLowerCase() + '|' + pw;
-  try { const d = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text)); return Array.from(new Uint8Array(d)).map(b => b.toString(16).padStart(2, '0')).join(''); }
-  catch (e) { let h = 2166136261, out = ''; for (let r = 0; r < 4; r++) { for (let i = 0; i < text.length; i++) { h ^= text.charCodeAt(i) + r; h = Math.imul(h, 16777619); } out += (h >>> 0).toString(16).padStart(8, '0'); } return out + out; }
-}
 function needsAccount(st) { const P = playerProfile(); return !!(P && !P.account && st.my && (st.my.w + st.my.l) >= 1); }
 
 // ---------- bars, distance and the wait ----------
@@ -120,9 +116,9 @@ function renderWelcome(el, st) {
     if (!validEmail(email)) { err.textContent = 'Enter a valid email so we can tell you when your table is ready.'; return; }
     if (PAPP.login) {
       const pw = $('#wPw', el).value; if (pw.length < 6) { err.textContent = 'Passwords have at least 6 characters.'; return; }
-      const hash = await hashPassword(email, pw), r = await act('account_login', { email, hash }, true);
+      const r = await act('account_login', { email, password: pw }, true);
       if (!r || !r.ok) { err.textContent = (r && r.error) || 'Couldn’t log in right now.'; return; }
-      savePlayerProfile({ name: r.account.name, email: r.account.email, hash, account: true });
+      savePlayerProfile({ name: r.account.name, email: r.account.email, token: r.account.token, account: true });
     } else {
       const name = $('#wName', el).value.trim().slice(0, 24);
       if (!name) { err.textContent = 'Add your name.'; return; }
@@ -195,10 +191,9 @@ function renderAccountSheet(el, st) {
     if (!name) { err.textContent = 'Add your name.'; return; }
     if (!validEmail(email)) { err.textContent = 'Enter a valid email.'; return; }
     if (pw.length < 6) { err.textContent = 'Use at least 6 characters.'; return; }
-    const hash = await hashPassword(email, pw);
-    const r = await act(PAPP.login ? 'account_login' : 'account_create', { name, email, hash }, true);
+    const r = await act(PAPP.login ? 'account_login' : 'account_create', { name, email, password: pw }, true);
     if (!r || !r.ok) { if (r && r.code === 409) { PAPP.login = true; PAPP.sig = {}; render(); return; } err.textContent = (r && r.error) || 'Couldn’t save that right now.'; return; }
-    savePlayerProfile({ name: r.account.name, email: r.account.email, hash, account: true });
+    savePlayerProfile({ name: r.account.name, email: r.account.email, token: r.account.token, account: true });
     const then = PAPP.acct && PAPP.acct.then; PAPP.acct = null; PAPP.login = false; PAPP.sig = {};
     toast(r.account && !PAPP.login ? 'Your account is ready.' : 'Logged in.');
     if (then === 'join') await doJoin(PAPP.acctJoin || {}); else render();
@@ -211,7 +206,7 @@ async function doJoin(o) {
   if (!P) return;
   if (needsAccount(st)) { PAPP.acct = { then: 'join' }; PAPP.acctJoin = o; PAPP.login = false; PAPP.tab = 'home'; PAPP.sig = {}; render(); window.scrollTo(0, 0); return; }
   S.ticket = null;
-  const r = await act('join', { name: P.name, email: P.email, hash: P.hash || undefined, gameType: o.gameType || '8-ball', refOnly: !!o.refOnly && (o.gameType || '8-ball') === '8-ball' }, true);
+  const r = await act('join', { name: P.name, email: P.email, token: P.token || undefined, gameType: o.gameType || '8-ball', refOnly: !!o.refOnly && (o.gameType || '8-ball') === '8-ball' }, true);
   if (!r || !r.ok) {
     if (r && r.code === 401) { PAPP.acct = { then: 'join' }; PAPP.acctJoin = o; PAPP.login = true; PAPP.tab = 'home'; PAPP.sig = {}; render(); return; }
     toast((r && r.error) || 'Couldn’t join right now. Try again.'); return;
@@ -254,7 +249,7 @@ function barPageHTML(b, st) {
   const hours = b.hours ? BIZ_DAYS.map(([d, name]) => { const h = b.hours[d] || {}; return `<div class="${d === todayKey ? 'today' : ''}"><span>${name}</span><span>${h.closed ? 'Closed' : bizTime(h.open) + ' – ' + bizTime(h.close)}</span></div>`; }).join('') : '';
   const evs = (b.events || []).map(e => `<button class="biz-prow" data-act="p-ev" data-id="${esc(e.id)}"><span class="when"><b>${esc(bizDay(e.date).split(' ')[0])}</b><small>${esc(bizDay(e.date).split(' ').slice(1).join(' '))}</small></span><span style="min-width:0;text-align:left"><b>${esc(e.title)}${e.live ? ' <span class="badge">On now</span>' : ''}</b><small>${esc(bizTime(e.time))} · ${esc(e.fee || BIZ_KINDS[e.kind] || '')} · ${e.count}${e.cap ? '/' + e.cap : ''} going</small></span><span class="go">${b.home ? 'Sign up' : 'Details'}</span></button>`).join('');
   const pick = PAPP.joinPick || { gameType: '8-ball', refOnly: false }, nine = pick.gameType !== '8-ball';
-  const joinBox = !b.home ? `<p class="lede" style="font-size:14px">This bar’s live queue isn’t connected in this demo. Scan the QR code on its TV when you get there.</p>`
+  const joinBox = !b.home ? `<p class="lede" style="font-size:14px">This bar isn’t taking queue sign-ups from the app yet. Scan the QR code on its TV when you get there.</p>`
     : !open ? '<p class="lede">Closed right now. The queue opens when the bar starts its night.</p>'
     : PAPP.joinFor === b.id ? `<section class="joinbox"><span class="label">Join the queue as ${esc(playerProfile().name)}</span>
         <div class="seg"><button type="button" data-act="p-pick" data-v="8-ball" aria-pressed="${!nine}">8-BALL</button><button type="button" data-act="p-pick" data-v="9-ball" aria-pressed="${nine}">9-BALL</button></div>
@@ -334,7 +329,7 @@ function renderMeTab(el, st) {
     const err = $('[data-err]', el), name = $('#meName', el).value.trim().slice(0, 24), email = $('#meEmail', el).value.trim();
     if (!name) { err.textContent = 'Add your name.'; return; }
     if (!validEmail(email)) { err.textContent = 'Enter a valid email.'; return; }
-    savePlayerProfile(Object.assign({}, P, { name, email }, email.toLowerCase() !== P.email.toLowerCase() ? { account: false, hash: undefined } : {}));
+    savePlayerProfile(Object.assign({}, P, { name, email }, email.toLowerCase() !== P.email.toLowerCase() ? { account: false, token: undefined } : {}));
     PAPP.sig = {}; toast(st.me && ['waiting', 'called', 'playing'].includes(st.me.status) ? 'Saved. Your new name shows next time you join a queue.' : 'Saved.'); render();
   });
 }
@@ -348,7 +343,7 @@ async function invitePlayer() {
 }
 function forgetPlayer() {
   store.set('player', null); store.set('favs', null); PAPP.mem = null; PAPP.favMem = [];
-  S.ticket = null; S.draft.name = ''; S.draft.email = ''; if (S.mode === 'live') saveTicket(null);
+  S.ticket = null; S.draft.name = ''; S.draft.email = ''; saveTicket(null);
   PAPP.tab = 'home'; PAPP.bar = null; PAPP.acct = null; PAPP.sig = {}; S.sigs.clear();
 }
 
@@ -410,7 +405,7 @@ document.addEventListener('click', async e => {
   else if (x === 'p-setup') { PAPP.tab = 'me'; PAPP.sig = {}; render(); window.scrollTo(0, 0); }
   else if (x === 'p-acctback') { PAPP.acct = null; PAPP.login = false; PAPP.sig = {}; render(); }
   else if (x === 'p-tobar') goRole('biz');
-  else if (x === 'stopplay') { const r = await act('leave'); if (r && r.ok) { S.ticket = null; if (S.mode === 'live') saveTicket(null); PAPP.sig = {}; S.sigs.clear(); toast('You gave up the table. Thanks for playing!'); render(); } }
+  else if (x === 'stopplay') { const r = await act('leave'); if (r && r.ok) { S.ticket = null; saveTicket(null); PAPP.sig = {}; S.sigs.clear(); toast('You gave up the table. Thanks for playing!'); render(); } }
   else if (x === 'p-evjoin' || x === 'p-evleave') {
     const P = playerProfile();
     const r = await act(x === 'p-evjoin' ? 'event_join' : 'event_leave', { id: PAPP.ev[1], name: P.name });

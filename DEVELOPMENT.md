@@ -1,6 +1,6 @@
 # Development (new Python backend)
 
-The README still describes the old n8n version until Phase 9 rewrites it. See [PLAN.md](PLAN.md) for the roadmap.
+How to work on Loopool: the commands, each part of the pipeline, and how it is tested. [README.md](README.md) says what it is and how to run it, [API.md](API.md) lists every endpoint, and [CHANGELOG.md](CHANGELOG.md) records how it was built and why.
 
 ```bash
 python3.12 -m venv .venv            # 3.11 or 3.12; PyTorch wheels (Phase 2) are safest there
@@ -118,15 +118,17 @@ session.undo(now_ms)
 
 Rule choices are `RuleOptions` (break 8, lowest ball first, no-rail, review threshold, undo depth); `RuleOptions.legacy()` is the old engine.
 Tests: `tests/domain/test_golden.py` replays 27 games recorded from the ORIGINAL engine (`tests/domain/fixtures/old_engine_golden.json`;
-`node tests/domain/fixtures/generate_golden.js` made it, once: the old engine goes in Phase 9, so do not regenerate it),
+`node tests/domain/fixtures/generate_golden.js` made it from a frozen copy of the original engine in `tests/domain/fixtures/legacy/`, and
+regenerating it gives the same file),
 `test_rules.py` (the new options, reviews, votes, flags, confirm, staff, undo), `test_scoring.py` (the arithmetic and the
 geometry judgements on hand-built shots) and `test_adapters.py`. `tests/replay/test_demo_shots.py` plays the demo video's
 11 shots through the engine as a whole game.
 
-## The server (Phase 5b)
+## The server
 
 ```bash
-.venv/bin/uvicorn loopool.main:app --port 8000      # then open http://localhost:8000/pool-app (the unchanged app)
+.venv/bin/uvicorn loopool.main:app --port 8000      # then open http://localhost:8000
+.venv/bin/python scripts/seed_demo.py              # optional: made-up players, results and a queue
 ```
 Settings come from `.env` (see `.env.example`): `DATABASE_URL` (SQLite by default, `data/loopool.db`), `DATA_DIR`, `STAFF_PIN`,
 `PUBLIC_BASE_URL` (the address in the links in messages). A new database starts as an empty venue with four tables; Table 1
@@ -135,15 +137,15 @@ is the camera table.
 To see a game played by the camera: set Table 1's calibration and source on `/calibrate`, start a match, then replay a recording:
 
 ```bash
-curl "localhost:8000/pool?action=start_match&table=T1&players=Lee,%20Sam&gameType=8"
+curl -X POST localhost:8000/api/pool/start_match -H 'content-type: application/json' \
+     -d '{"table": "T1", "players": "Lee, Sam", "gameType": "8"}'
 curl -X POST localhost:8000/api/tables/T1/camera -H 'content-type: application/json' \
      -d '{"action": "start", "detections": "test_videos/demo.detections.json.gz", "speed": 8}'     # 8x video speed; omit for flat out
 curl localhost:8000/api/tables/T1/camera            # off | running | finished | stopped | failed
 ```
 (With `STAFF_PIN` set, add `-H "X-Staff-Pin: ..."`.) Leave out `detections` to detect balls in the recording live (slow).
 
-The API: `GET /pool?action=...` (the old UI's), `POST /api/pool/{action}`, `GET /api/state`, `WS /ws?ticket=&player=`, `GET /act`,
-`GET /api/tables/{id}/frame.jpg`. Tests: `tests/domain/test_golden_venue.py` replays 224 requests recorded from the ORIGINAL
+The API is in [API.md](API.md). Tests: `tests/domain/test_golden_venue.py` replays 224 requests recorded from the ORIGINAL
 engine (`node tests/domain/fixtures/generate_golden_venue.js` made them, once), `tests/db`, `tests/api`, `tests/camera` (on the
 billiards simulator) and `tests/replay/test_demo_end_to_end.py` (the demo video through the whole stack).
 
@@ -152,7 +154,7 @@ billiards simulator) and `tests/replay/test_demo_end_to_end.py` (the demo video 
 Optional. Put `OPENROUTER_API_KEY` (and the model slug in `OPENROUTER_MODEL`) in `.env` and restart; leave the key empty and
 there are simply no tips, no commentary and no "Ask the referee" (it says so), and nothing else changes. The model writes text
 from facts this system gives it: a coaching tip and a TV commentary line after each shot (`tip` and `ai` on the shot, which the
-unchanged UI already shows), and answers to `GET /api/ask?q=&ticket=` (also `/pool-ask`). It never decides a foul, a pot, a
+TV and the phones show), and answers to `GET /api/ask?q=&ticket=`. It never decides a foul, a pot, a
 score or a rating, and nothing it writes is read back as data.
 
 ```
@@ -194,14 +196,6 @@ tests that prove the rest of the venue against the original engine. Tests: `test
 properties, a bisection cross-check), `tests/domain/test_ratings_venue.py` (a game, time away, undo, win chances),
 `tests/api/test_ratings_api.py` and the rating tests in `tests/db/test_store.py` (restart, and an old database gaining its columns).
 
-Changing the app page: edit `source/src/*.js`, then rebuild into a scratch folder and copy the page over (a plain
-`node source/build.js` also rewrites the n8n workflow and its fragment, which go away in Phase 9):
-
-```bash
-node source/build.js /tmp/loopool-build && cp /tmp/loopool-build/index.html index.html && git checkout source/loopool-fragment.html
-```
-`tests/api/test_app_page.py` fails if the served page is not the one built from the current source.
-
 ## The queue (Phase 8)
 
 Who plays whom is a venue setting: `skill_matched` (the default; closest ratings first, nobody waits past the limit),
@@ -209,8 +203,8 @@ Who plays whom is a venue setting: `skill_matched` (the default; closest ratings
 both leave after each game). Change it as staff (with `X-Staff-Pin` when `STAFF_PIN` is set):
 
 ```bash
-curl -G localhost:8000/pool --data-urlencode action=queue_save --data-urlencode strategy=skill_matched \
-     --data-urlencode maxWaitMin=15 -H "X-Staff-Pin: ..."
+curl -X POST localhost:8000/api/pool/queue_save -H 'content-type: application/json' -H "X-Staff-Pin: ..." \
+     -d '{"strategy": "skill_matched", "maxWaitMin": 15}'
 curl localhost:8000/api/state | python -m json.tool | grep -A12 queueRules      # what is set, and the choices
 ```
 `maxWaitMin` (1 to 120) is the skill-matching limit and is remembered while another strategy is chosen. The state also carries
@@ -223,3 +217,34 @@ loopool/queue/strategies.py      the settings, the registry and the validation  
 ```
 `domain/lifecycle.py` asks the strategy in `settle` and `finish_game`. Tests: `tests/queue` (`test_strategies.py` the pure choices
 and properties, `test_eta.py`, `test_venue_queue.py` the flows on a venue), and the golden test, which runs with winner stays on.
+
+## The app (`web/`)
+
+Plain HTML, CSS and JavaScript, served as they are: no build step, no framework. `web/index.html` loads `css/app.css` and four
+scripts in this order: `camera.js` (the camera set-up panel), `business.js` (the bar app), `player.js` (the player app) and `app.js`
+(the data layer, the TV, the counter tablet and the shell); the earlier ones only use `app.js`'s helpers inside functions. Edit and reload.
+
+- **Data:** the app talks to its own server only. `api(action, params)` is `POST /api/pool/{action}`; the state arrives over a WebSocket (`/ws`),
+  with a slow poll of `/api/state` as a safety net and the only path while the socket is down.
+- **Staff PIN:** when the server answers "Staff PIN required" the page asks for the PIN (`#pinDlg`), keeps it for the browser tab
+  (`sessionStorage`) and sends it as `X-Staff-Pin`. A wrong one is asked for again.
+- **Accounts:** the phone sends the password once, to make an account or log in, and keeps the token it gets back (never the password).
+- **Checking it:** `tests/api/test_app_page.py` checks that everything the page refers to is served, that nothing points at an old
+  address or at demo data, and (with Node installed) that every script parses. The rest is looked at in a browser.
+
+## Email (`loopool/notify`)
+
+Set `SMTP_HOST` (and port, user, password, `SMTP_FROM`, `SMTP_SECURITY`) and players with an email address get their messages by email,
+with buttons that open `/act` on this server. `loopool/notify/email.py` renders each message (HTML and plain text, everything
+escaped) and a `Mailer` sends it on a background thread: a slow or broken mail server is counted and logged (without addresses or text)
+and never holds up a request or a game. To try it without a mail server, run one on `localhost:1025` that prints what it gets
+(`python -m aiosmtpd -n -l localhost:1025`, if you have `aiosmtpd`) with `SMTP_SECURITY=none`. Tests: `tests/notify`, including a real SMTP
+conversation over a local socket and a test that the link in an email really checks a player in.
+
+## Accounts and the staff PIN
+
+Passwords are hashed on the server (`loopool/domain/auth.py`: stdlib scrypt, a salt per password) and a correct login is answered
+with a random token, of which only the SHA-256 is kept (five per account). Password tries are limited to ten a minute per email
+(`loopool/ratelimit.py`). `STAFF_PIN` guards the staff and bar actions and the camera, source and calibration writes. An account made
+before this scheme (its stored value was the phone's own SHA-256) cannot log in and must be made again.
+

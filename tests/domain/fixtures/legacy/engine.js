@@ -1,4 +1,6 @@
-// ===== Pool Referee engine. The same code runs in the browser demo and inside the n8n workflow. =====
+// ===== FROZEN COPY of the ORIGINAL Pool Referee engine (JavaScript), kept only so that the golden fixtures can be audited
+// and regenerated (tests/domain/fixtures/generate_golden*.js). The app does not use it: the rules, the queue and the
+// ratings are Python now (loopool/domain). Do not change it. =====
 const RULES = { maxWins: 3, checkinSec: 180, simCheckinSec: 40, simVoteSec: 3, simConfirmSec: 3, avgGameMin: { '8-ball': 14, '9-ball': 11, '10-ball': 12 }, k: 32, startRating: 1200, games: ['8-ball', '9-ball', '10-ball'], aiReviewBelow: 0.6, undoDepth: 8 };
 // Balls on the table at the start of each game type.
 const BALLS = gt => Array.from({ length: gt === '9-ball' ? 9 : gt === '10-ball' ? 10 : 15 }, (_, i) => i + 1);
@@ -52,7 +54,7 @@ function seedState(now) {
 }
 
 function log(S, now, kind, text, ref) { S.feed.push(Object.assign({ at: now, kind, text }, ref || {})); if (S.feed.length > 40) S.feed.splice(0, S.feed.length - 40); }
-// A message to one player. n8n emails it when the player gave an address. Buttons become links back to n8n
+// A message to one player. the workflow emailed it when the player gave an address. Buttons become links back to it
 // ({base}/pool-act?a=checkin&t=A102&k=key), so players can check in, vote on a foul or confirm a result from the email.
 // The key is per ticket and never leaves the server except inside that player's own emails.
 const LINK_ACTIONS = ['checkin', 'vote', 'confirm', 'leave'];
@@ -443,7 +445,7 @@ function seedEvents(now) {
   ];
 }
 // Other bars on Loopool, for the player's Bars tab. In this single-venue version they are example listings
-// (profile and events only); a shared database (n8n Data Tables) would make every signed-up bar appear here.
+// (profile and events only); a shared database would make every signed-up bar appear here.
 function seedDirectory(now) {
   const day = n => new Date(now + n * 86400000).toISOString().slice(0, 10);
   const H = (o, c, late) => { const h = {}; DAYS.forEach(d => { h[d] = { open: o, close: (d === 'fri' || d === 'sat') && late ? late : c, closed: false }; }); return h; };

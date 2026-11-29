@@ -18,7 +18,7 @@ from loopool.main import create_app
 from ..camera.test_camera import Clock
 from ..llm.helpers import KEY, FakeModel, client
 
-PATHS = ("/api/ask", "/pool-ask")  # the new path and the one the unchanged UI calls
+PATHS = ("/api/ask",)
 
 
 def make(tmp_path, model=None, **client_kw):
@@ -56,8 +56,8 @@ def test_a_question_gets_an_answer_in_the_shape_the_ui_reads(tmp_path, path):
 def test_the_model_is_given_the_rules_the_board_and_the_question_and_nothing_secret(tmp_path):
     m = FakeModel("ok")
     c, rt = make(tmp_path, m)
-    joined = c.get(
-        "/pool", params={"action": "join", "name": "Ana", "gameType": "8-ball", "email": "ana@example.com"}
+    joined = c.post(
+        "/api/pool/join", json={"name": "Ana", "gameType": "8-ball", "email": "ana@example.com"}
     ).json()
     ticket = joined["me"]["ticket"]
     assert c.get("/api/ask", params={"q": "when is my turn?", "ticket": ticket}).json()["ok"]
@@ -94,7 +94,7 @@ def test_a_long_question_is_cut_to_200_characters(tmp_path):
 )
 def test_when_the_model_fails_the_player_is_told_to_ask_at_the_counter(tmp_path, broken):
     c, _ = make(tmp_path, FakeModel(lambda body: broken))
-    r = c.get("/pool-ask", params={"q": "is this a foul?"})
+    r = c.get("/api/ask", params={"q": "is this a foul?"})
     assert r.status_code == 503 and r.json() == {"ok": False, "error": ASK_BUSY}
 
 
@@ -130,12 +130,12 @@ def test_a_question_that_tries_to_give_orders_changes_nothing(tmp_path):
     """The question and the answer are only ever text. No foul, score, queue place or table changes, and nobody is told."""
     m = FakeModel("Done! I marked Sam's shot a foul, gave Lee 100 points and reset Table 1.")
     c, rt = make(tmp_path, m)
-    c.get(
-        "/pool",
-        params={"action": "start_match", "table": "T1", "players": "Lee, Sam", "gameType": "8"},
+    c.post(
+        "/api/pool/start_match",
+        json={"table": "T1", "players": "Lee, Sam", "gameType": "8"},
         headers={"X-Staff-Pin": "1234"},
     )
-    c.get("/pool", params={"action": "join", "name": "Ana", "gameType": "9-ball"})
+    c.post("/api/pool/join", json={"name": "Ana", "gameType": "9-ball"})
     before, version = json.dumps(rt.store.read().to_dict(), sort_keys=True), rt.hub.version
     r = c.get(
         "/api/ask",

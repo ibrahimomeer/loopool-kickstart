@@ -10,12 +10,13 @@ POST /api/tables/{id}/calibration/preview  -> JPEG of the top-down view for corn
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import cv2
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, Field
 
-from ..config import Settings, get_settings
+from ..config import REPO_ROOT, Settings, get_settings
 from ..vision.calibration import Calibration, order_corners
 from ..vision.debug_view import TopDownView
 from ..vision.geometry import TABLE_PRESETS, TableSpec
@@ -103,6 +104,18 @@ def table_sizes() -> dict:
     return {name: {"length_cm": length, "width_cm": width} for name, (length, width) in TABLE_PRESETS.items()}
 
 
+def _saved_detections(video: Path) -> str | None:
+    """The ball detections saved beside a recording (`name.detections.json.gz`), if there are any: replaying from them
+    is much faster than detecting again. Returns the path as a request would name it."""
+    cache = video.with_name(video.stem + ".detections.json.gz")
+    if not cache.is_file():
+        return None
+    try:
+        return str(cache.relative_to(REPO_ROOT))
+    except ValueError:
+        return str(cache)
+
+
 @router.get("/tables/{table_id}/source")
 def get_source(
     table_id: str, store: TableStore = Depends(get_store), settings: Settings = Depends(get_settings)
@@ -119,6 +132,7 @@ def get_source(
     return {
         "source": spec.to_dict(),
         "info": {"width": i.width, "height": i.height, "fps": i.fps, "duration_s": i.duration_s},
+        "detections": _saved_detections(resolve_video_path(settings, spec.path)),
     }
 
 

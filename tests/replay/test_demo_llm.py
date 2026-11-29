@@ -60,9 +60,9 @@ def play_demo(tmp, llm: str) -> dict[str, Any]:
         words = give_words(rt, client(model))
     frames, _ = load_detections(detections)
     with TestClient(create_app(rt)) as http:
-        r = http.get(
-            "/pool",
-            params={"action": "start_match", "table": "T1", "players": "Lee, Sam", "gameType": "8"},
+        r = http.post(
+            "/api/pool/start_match",
+            json={"table": "T1", "players": "Lee, Sam", "gameType": "8"},
             headers={"X-Staff-Pin": PIN},
         ).json()
         assert r["ok"]

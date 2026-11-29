@@ -515,7 +515,7 @@ def test_a_first_contact_that_is_not_a_ball_number_is_unsure_not_a_foul():
 
 def test_old_behaviour_kept_a_possible_foul_on_the_8_loses_the_game_without_a_review():
     """Found while porting: with the group cleared, potting the 8 on a shot the camera is only unsure is a foul does not
-    pause for a review. It ends the game against the shooter ('fouled on the 8'). Kept as it was; see PLAN.md."""
+    pause for a review. It ends the game against the shooter ('fouled on the 8'). Kept as it was; see CHANGELOG.md."""
     g, _ = run(after_break(), ev([2], 2), ev([1, 3, 4, 5, 6, 7], 1))
     g, res = run(g, ev([8], 8, scratch=True, confidence={"scratch": 0.5}))
     assert g.status == "confirm" and g.winner == "challenger" and g.win_reason == "Sam fouled on the 8"

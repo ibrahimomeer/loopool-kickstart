@@ -1,4 +1,4 @@
-// ===== Demo "camera service": builds the shot events a real vision system would send to n8n. =====
+// ===== Demo "camera service": builds the shot events a real vision system would send. =====
 // One scripted 8-ball game. Roles come from the engine's turn order, so the challenger plays the stripes here.
 const SHOT_SPEC = [
   { brk: true, pot: [10] },

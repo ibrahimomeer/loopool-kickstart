@@ -1,10 +1,9 @@
 // ===== The bar app (#bar) =====
-// Flow: register the bar once (auto-filled from its website or Google Maps link, read by n8n) -> the bar's home page
-// (its name and key facts, events, Start a game) -> start a game by hand, or with the camera -> camera set-up ->
-// the bar TV view (stays on until staff press Exit) -> back to the home page. The profile menu edits the bar
-// (with everything already filled in), switches to the player app, or deletes the bar.
-// The profile, sessions and events are saved by the same Referee engine as the queue (venue_save, venue_open,
-// venue_delete, event_*), so in live mode n8n stores them and every screen sees them.
+// Flow: register the bar once -> the bar's home page (its name and key facts, events, Start a game) -> start a game by
+// hand, or with the camera -> camera set-up -> the bar TV view (stays on until staff press Exit) -> back to the home
+// page. The profile menu edits the bar (with everything already filled in), switches to the player app, or deletes the bar.
+// The profile, sessions and events are saved by the server like the queue (venue_save, venue_open, venue_delete, event_*),
+// so every screen sees them. Staff actions ask for the venue's PIN when the server wants one (see app.js).
 // This file only uses the page helpers ($, esc, act, toast, S) inside functions, so it can load before app.js.
 var BIZ = { dirty: false, editId: null, sig: {} };
 var BAPP = { screen: 'home', camFrom: 'start', editing: false, cam: null, lastOpen: null, formOpen: false, sig: {} };
@@ -43,12 +42,6 @@ function setupHTML(mode) {
     ${backBtn(mode === 'new' ? 'biz-tostart' : 'biz-editcancel', mode === 'new' ? 'Back' : 'Back to ' + ((S.state && S.state.venue.name) || 'your bar'))}
     <div style="display:flex;flex-direction:column;gap:8px"><h1 class="h1">${mode === 'new' ? 'Register your bar' : 'Edit your bar profile'}</h1>
       <p class="lede">${mode === 'new' ? 'You do this once. Players see it when they look your bar up.' : 'Changes show on players’ phones right away.'}</p></div>
-    <section class="biz-card autofill">
-      <div class="biz-hd"><span class="sign">Fill it in for me</span></div>
-      <p class="dim" style="font-size:14px">Paste your bar’s Google Maps link or website. We read the page and fill in what we find: name, address, phone, hours, tables. Check it before you save.</p>
-      <div class="biz-row"><input id="afUrl" type="url" placeholder="https://maps.app.goo.gl/… or https://yourbar.com" aria-label="Google Maps or website link" style="flex:1;min-width:220px"><button class="b go" type="button" data-act="biz-autofill" id="afBtn">Fill in for me</button></div>
-      <p class="dim" id="afStatus" role="status" style="font-size:13.5px">In Google Maps: find your bar, tap Share, copy the link.</p>
-    </section>
     <form class="biz-card biz-form" id="bizProfile" autocomplete="off">
       <input type="hidden" name="lat"><input type="hidden" name="lng">
       <div class="biz-f wide"><label for="bpName">Bar name</label><input id="bpName" name="name" maxlength="40" required></div>
@@ -96,38 +89,12 @@ function bindSetup(el) {
     if (r && r.ok) { BIZ.dirty = false; BAPP.editing = false; BAPP.screen = 'home'; BAPP.sig = {}; toast(first ? 'Your bar is registered. Start a game when you open.' : 'Profile saved.'); render(); window.scrollTo(0, 0); }
   });
 }
-// Auto-fill: n8n opens the link and reads the page (see "Bar profile auto-fill" in the workflow). The demo page has
-// no n8n behind it, so it fills in an example to show the idea.
-async function bizAutofill() {
-  const url = $('#afUrl').value.trim(), st = $('#afStatus'), btn = $('#afBtn');
-  if (!url) return toast('Paste your Google Maps or website link first.');
-  btn.disabled = true; st.textContent = 'Reading your page… this takes about 10 seconds.';
-  let res;
-  try {
-    if (S.mode === 'live') { const r = await fetch(S.base.replace(/\/+$/, '') + '/pool-lookup?url=' + encodeURIComponent(url), { cache: 'no-store' }); res = await r.json(); }
-    else {
-      await new Promise(r => setTimeout(r, 900));
-      const H = {}; BIZ_DAYS.forEach(([d]) => { H[d] = { open: d === 'sat' || d === 'sun' ? '12:00' : '16:00', close: d === 'fri' || d === 'sat' ? '02:00' : '00:00', closed: d === 'mon' }; });
-      res = { ok: true, demo: true, profile: Object.assign({ name: 'The Corner Pocket', about: 'Six tables, cheap pints and a camera referee on Table 1.', address: '12 Water St, Vancouver, BC', phone: '+1 604-555-0199', tableCount: 6, tableBrand: 'Diamond', tableSize: '8 ft', cues: 20, hours: H, lat: 49.2843, lng: -123.1086 }, /maps|goo\.gl/.test(url) ? { mapsUrl: url } : { website: /^https:\/\//.test(url) ? url : '' }) };
-    }
-  } catch (e) { res = { ok: false, error: 'Couldn’t reach n8n to read the page. Fill the profile in yourself.' }; }
-  btn.disabled = false;
-  if (!res || !res.ok) { st.textContent = (res && res.error) || 'We couldn’t read that page. Fill the profile in yourself.'; return; }
-  const f = $('#bizProfile'), p = res.profile || {}; let n = 0;
-  ['name', 'about', 'address', 'mapsUrl', 'phone', 'website', 'tableCount', 'tableBrand', 'tableSize', 'cues'].forEach(k => { if (p[k] != null && p[k] !== '' && f.elements[k]) { f.elements[k].value = p[k]; f.elements[k].classList.add('filled'); n++; } });
-  if (p.lat != null && p.lng != null) { f.elements.lat.value = p.lat; f.elements.lng.value = p.lng; }
-  if (p.hours) { BIZ_DAYS.forEach(([d]) => { const h = p.hours[d]; if (!h) return; f.elements['h-' + d + '-open'].value = h.open || ''; f.elements['h-' + d + '-close'].value = h.close || ''; f.elements['h-' + d + '-closed'].checked = !!h.closed; }); n++; }
-  BIZ.dirty = true;
-  st.textContent = (res.demo ? 'Demo: filled in with an example bar. Connected to n8n, it reads your real page. ' : '') + 'Filled in ' + n + ' field' + (n === 1 ? '' : 's') + '. Check them, add anything missing, then save.';
-}
-
-
 // ---------- the bar app ----------
 function renderBizApp(st) {
   const v = st.venue || {}, root = $('#v-biz');
   $$('[data-ico]', root).forEach(i => { if (!i.innerHTML) i.innerHTML = APP_ICONS[i.dataset.ico]; });
   // a session ended on another device: the camera on this device stops too
-  if (BAPP.lastOpen && !v.open && BAPP.cam && BAPP.cam.running().length) { BAPP.cam.stopAll(); toast('The night was ended, so the camera on this device stopped.'); }
+  if (BAPP.lastOpen && !v.open && CameraView.running().length) { CameraView.stopAll(); toast('The night was ended, so the cameras stopped.'); }
   BAPP.lastOpen = !!v.open;
   const screen = !v.setup ? 'setup' : BAPP.editing ? 'setup' : BAPP.screen;
   const tv = screen === 'tv';
@@ -137,8 +104,7 @@ function renderBizApp(st) {
   $('[data-bchip]', root).innerHTML = `<span class="biz-pill${v.open ? ' on' : ''}">${v.open ? 'Open tonight' : 'Closed'}</span>`;
   $$('[data-bs]', root).forEach(el => {
     const on = el.dataset.bs === screen;
-    if (el.dataset.bs === 'camera' && BAPP.cam) { el.hidden = false; el.classList.toggle('offstage', !on); }   // a running camera keeps going off screen
-    else el.hidden = !on;
+    el.hidden = !on;
   });
   if (screen === 'setup') renderSetup($('[data-bs="setup"]', root), st);
   else if (screen === 'home') renderBizHome(root, st);
@@ -149,7 +115,7 @@ function renderBizApp(st) {
 
 // The home page: the bar's name and key facts, what's happening, Start a game, events
 function renderBizHome(root, st) {
-  const v = st.venue, cams = BAPP.cam ? BAPP.cam.running() : [], ev = v.eventId && (st.events || []).find(e => e.id === v.eventId);
+  const v = st.venue, cams = CameraView.running(), ev = v.eventId && (st.events || []).find(e => e.id === v.eventId);
   const playing = st.tables.filter(t => t.game).length;
   const sig = JSON.stringify([v, cams, ev && ev.title, playing, st.queue.length, st.tables.map(t => t.camLive), st.queueRules]);
   if (BAPP.sig.home !== sig) {
@@ -233,12 +199,12 @@ async function openNight() { const v = S.state && S.state.venue; if (v && !v.ope
 // The camera step: set it up, then the bar TV
 function renderCameraStep(root, st) {
   const el = $('[data-camera]', root);
-  if (!BAPP.cam && window.CameraView) BAPP.cam = window.CameraView.mount(el, { base: S.mode === 'live' ? S.base : '', table: 'T1', tables: () => ((S.state && S.state.tables) || []).map(t => ({ id: t.id, name: t.name, ref: t.ref })) });
+  if (!BAPP.cam) BAPP.cam = CameraView.mount(el, { table: 'T1' });
   const sig = JSON.stringify([BAPP.camFrom]);
   if (BAPP.sig.camhd === sig) return; BAPP.sig.camhd = sig;
   $('[data-camhd]', root).innerHTML = `${backBtn('biz-camback', 'Back')}
     <div><h1 class="h1">Set up the camera</h1>
-      <p class="lede">Mount this phone or webcam above the table, looking straight down, then press <b>Start</b> under the picture and keep the table still for 3 seconds.</p></div>
+      <p class="lede">Pick the recording this table’s camera watches, check the table is calibrated, then press <b>Start the camera</b>. It scores every shot from then on.</p></div>
     <div class="biz-row"><button class="b go big" data-act="biz-camdone">The camera is on: show the bar TV</button></div>`;
 }
 
@@ -257,15 +223,14 @@ document.addEventListener('click', async e => {
     else if (x === 'bm-delete') {
       const v = S.state.venue;
       if (!await askConfirm({ title: 'Delete ' + v.name + '?', text: 'Your bar profile and all your events are deleted and players can no longer find you. The leaderboard and past games stay. This can’t be undone.', yes: 'Delete business', no: 'Keep it' })) return;
-      if (BAPP.cam) BAPP.cam.stopAll();
+      CameraView.stopAll();
       const r = await act('venue_delete'); if (r && r.ok) { BAPP.editing = false; BAPP.screen = 'home'; $('[data-bs="setup"]').dataset.mode = ''; toast('Business deleted.'); render(); }
     }
     return;
   }
   if (!x.startsWith('biz-')) return;
   const y = x.slice(4);
-  if (y === 'autofill') bizAutofill();
-  else if (y === 'tostart') { store.set('role', null); if (location.hash) location.hash = ''; else route(); }
+  if (y === 'tostart') { store.set('role', null); if (location.hash) location.hash = ''; else route(); }
   else if (y === 'editcancel') { BAPP.editing = false; BIZ.dirty = false; go('home'); }
   else if (y === 'testmaps') { e.preventDefault(); const u = $('#bpMaps').value.trim(); if (/^https:\/\//.test(u)) window.open(u, '_blank', 'noopener'); else toast('Paste a link that starts with https:// first.'); }
   else if (y === 'home') { BAPP.event = null; go('home'); }
@@ -274,17 +239,17 @@ document.addEventListener('click', async e => {
   else if (y === 'tocam') { BAPP.camFrom = 'start'; go('camera'); }
   else if (y === 'camback') go(BAPP.camFrom === 'home' ? 'home' : 'start');
   else if (y === 'camdone') {
-    if (BAPP.cam && !BAPP.cam.running().length && !await askConfirm({ title: 'The camera isn’t on yet', text: 'Press Start under the camera picture first. You can still open the bar TV without a camera: it shows the queue and the leaderboard.', yes: 'Open the bar TV anyway', no: 'Go back' })) return;
+    if (!CameraView.running().length && !await askConfirm({ title: 'The camera isn’t on yet', text: 'Press Start the camera first. You can still open the bar TV without a camera: it shows the queue and the leaderboard.', yes: 'Open the bar TV anyway', no: 'Go back' })) return;
     await openNight(); BAPP.event = null; go('tv');
   }
   else if (y === 'totv') go('tv');
   else if (y === 'tvexit') go('home');
-  else if (y === 'stopcam') { if (BAPP.cam) BAPP.cam.stopAll(); BAPP.sig = {}; toast('Camera stopped. Games go on without the camera referee.'); render(); }
+  else if (y === 'stopcam') { CameraView.stopAll(); BAPP.sig = {}; toast('Camera stopped. Games go on without the camera referee.'); render(); }
   else if (y === 'queuesave') { const r = await act('queue_save', { strategy: $('#qMode').value, maxWaitMin: $('#qWait').disabled ? undefined : $('#qWait').value }); if (r && r.ok) { BAPP.sig = {}; toast('The queue now runs as: ' + r.queueRules.label + '.'); render(); } }
   else if (y === 'callnext') { const table = $('#qTable').value; const r = await act('next_match', { table }); if (r && r.ok) { toast('The next names were called to the table.'); go('home'); } }
   else if (y === 'end') {
     if (!await askConfirm({ title: 'End the night?', text: 'The camera stops and players see that you’re closed. Games in progress stay as they are.', yes: 'End the night', no: 'Keep going' })) return;
-    if (BAPP.cam) BAPP.cam.stopAll(); BAPP.lastOpen = false;
+    CameraView.stopAll(); BAPP.lastOpen = false;
     const r = await act('venue_open', { open: '0' }); if (r && r.ok) { BAPP.sig = {}; toast('Closed for the night. See you next time.'); render(); }
   }
   else if (y === 'printqr') bizPrintQR();

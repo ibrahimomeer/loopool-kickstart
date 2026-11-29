@@ -1,14 +1,17 @@
-<header class="top">
-  <div class="controls">
-    <div class="wrap">
-      <span class="label">Demo</span>
-      <span class="dim" style="font-size:13px;margin-right:auto">Made-up players. Hidden on a real bar's page.</span>
-      <button class="b go" data-act="quick">Quick start</button>
-      <button class="b" data-act="reset">Reset</button>
-      <button id="modeBtn" class="src" data-act="settings" title="Where the data comes from">Demo data</button>
-    </div>
-  </div>
-</header>
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<style>:root{padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}</style>
+<title>Loopool</title>
+<meta name="description" content="Pool hall queue and camera referee: join by QR, get called to a table, live foul review, ratings, and a livestream for the bar TVs.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Big+Shoulders:wght@600;800&family=Gochi+Hand&family=IBM+Plex+Mono:wght@400;500&family=Instrument+Sans:wght@400;500;600&display=swap">
+<link rel="stylesheet" href="/css/app.css">
+</head>
+<body>
 
 <main class="wrap">
   <!-- First visit: pick a side. Players and bars each get their own app; the profile menu switches between them. -->
@@ -90,27 +93,14 @@
   <!-- Bar TV: opened on the bar's TV with #tv -->
   <section class="view" id="v-live" aria-label="Bar TV"><div data-tv></div></section>
 </main>
-<footer class="wrap">Demo venue with made-up players. Shot events come from a recorded game until a camera is connected.</footer>
 
-<dialog id="settings">
+<dialog id="pinDlg" aria-labelledby="pinTitle">
   <form method="dialog" class="dlg">
-    <h3>Connect to n8n</h3>
-    <p>Import <span class="mono">pool-referee.n8n.json</span>, activate it, then paste your webhook base URL. Every phone that opens <span class="mono">{base}/pool-app</span> shares one queue.</p>
-    <label class="label" for="baseInput">Webhook base URL</label>
-    <input id="baseInput" type="url" placeholder="http://localhost:5678/webhook" autocomplete="off" spellcheck="false">
-    <p id="testRes" role="status"></p>
-    <div class="row2">
-      <button type="button" class="b" data-act="use-demo">Use demo data</button>
-      <button type="button" class="b go" data-act="connect">Test and connect</button>
-    </div>
-  </form>
-</dialog>
-<dialog id="evDlg">
-  <form method="dialog" class="dlg">
-    <h3>Last camera event</h3>
-    <p>What the vision service sends to n8n after each shot: <span class="mono">GET {base}/pool?action=shot&amp;table=T1&amp;event=…</span></p>
-    <pre id="evPre">No shots sent yet.</pre>
-    <div class="row2"><button class="b go" value="ok">Close</button></div>
+    <h3 id="pinTitle">Staff PIN</h3>
+    <p id="pinWhy">Staff actions need the venue’s PIN.</p>
+    <label class="label" for="pinInput">PIN</label>
+    <input id="pinInput" type="password" inputmode="numeric" autocomplete="off" spellcheck="false" maxlength="64">
+    <div class="row2"><button class="b" value="no">Cancel</button><button class="b go" value="ok">Continue</button></div>
   </form>
 </dialog>
 <dialog id="askDlg" aria-labelledby="askTitle">
@@ -132,9 +122,11 @@
 </dialog>
 <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
+
 <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
-<script>
-/*__ENGINE__*/
-/*__SCRIPT__*/
-/*__APP__*/
-</script>
+<script src="/js/camera.js"></script>
+<script src="/js/business.js"></script>
+<script src="/js/player.js"></script>
+<script src="/js/app.js"></script>
+</body>
+</html>

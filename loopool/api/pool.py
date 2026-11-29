@@ -1,16 +1,15 @@
 """The venue API: the actions every screen sends, the state they poll, the push channel and the camera frame.
 
-    GET  /pool?action=join&name=...        the old UI's endpoint, unchanged (the compatibility shim)
-    POST /api/pool/{action}                the same actions with a JSON body
+    POST /api/pool/{action}                an action, with its parameters as a JSON body
     GET  /api/state?ticket=&player=        the public state
-    GET  /api/ask?q=&ticket=               "Ask the referee": {ok, answer} (also /pool-ask, the old path)
+    GET  /api/ask?q=&ticket=               "Ask the referee": {ok, answer}
     GET  /act?a=checkin&t=A102&k=...       the buttons in players' emails (answers with a small page)
     WS   /ws?ticket=&player=               the public state, pushed whenever something changes
-    GET  /api/tables/{id}/frame.jpg        the latest camera snapshot (also /pool-frame?table=T1)
-    GET  /pool-app                         the app itself
+    GET  /api/tables/{id}/frame.jpg        the latest camera snapshot
+    GET  / and /pool-app                   the app itself
 
-Every reply to an action is the full public state with `ok`, and `error` and `code` when the request was refused, as the
-old workflow answered (HTTP 200 either way: the screens read `ok`).
+Every reply to an action is the full public state with `ok`, and `error` and `code` when the request was refused (HTTP 200
+either way: the screens read `ok`). Staff and bar actions need the venue's PIN in the `X-Staff-Pin` header when one is set.
 """
 
 from __future__ import annotations
@@ -37,21 +36,12 @@ def runtime_of(request: Request | WebSocket) -> Runtime:
     return request.app.state.runtime
 
 
-def _pin(request: Request, params: dict[str, Any]) -> str | None:
-    return request.headers.get("x-staff-pin") or params.pop("pin", None)
+def _pin(request: Request) -> str | None:
+    return request.headers.get("x-staff-pin")
 
 
 def _reply(out: Any) -> JSONResponse:
     return JSONResponse(out.response, headers=NO_STORE)
-
-
-@router.get("/pool")
-def pool(request: Request) -> JSONResponse:
-    """Every action as the old UI sends it: `?action=...&ticket=...`. Parameters that are objects arrive as JSON text."""
-    params: dict[str, Any] = dict(request.query_params)
-    action = str(params.pop("action", "state"))
-    pin = _pin(request, params)
-    return _reply(runtime_of(request).perform(action, params, pin=pin))
 
 
 @router.post("/api/pool/{action}")
@@ -66,7 +56,7 @@ async def pool_action(action: str, request: Request) -> JSONResponse:
         k: (json.dumps(v) if isinstance(v, dict | list) and k in ("event", "profile") else v)
         for k, v in body.items()
     }
-    pin = _pin(request, params)
+    pin = _pin(request)
     out = await run_in_threadpool(runtime_of(request).perform, action, params, pin=pin)
     return _reply(out)
 
@@ -77,7 +67,6 @@ ASK_SLOW_DOWN = "That's a lot of questions at once. Try again in a minute."
 
 
 @router.get("/api/ask")
-@router.get("/pool-ask", include_in_schema=False)
 def ask_the_referee(request: Request, q: str = "", ticket: str | None = None) -> JSONResponse:
     """A player's question, answered in words from the house rules and the live board (the model decides nothing)."""
     rt = runtime_of(request)
@@ -124,20 +113,15 @@ def frame(request: Request, table_id: str) -> FileResponse:
     return FileResponse(path, media_type="image/jpeg", headers=NO_STORE)
 
 
-@router.get("/pool-frame")
-def pool_frame(request: Request, table: str = "T1") -> FileResponse:
-    """The old UI's image address (`/pool-frame?table=T1&at=...`; `at` only defeats the browser cache)."""
-    return frame(request, table)
-
-
 # ------------------------------------------------------------------ the app
-@router.get("/pool-app", include_in_schema=False)
+@router.get("/", include_in_schema=False)
+@router.get("/pool-app", include_in_schema=False)  # the address in QR codes and in emails
 @router.get("/pool-app/", include_in_schema=False)
 def app_page() -> FileResponse:
-    page = REPO_ROOT / "index.html"
+    page = REPO_ROOT / "web" / "index.html"
     if not page.is_file():
-        raise HTTPException(status_code=404, detail="index.html is missing")
-    return FileResponse(page, media_type="text/html")
+        raise HTTPException(status_code=404, detail="web/index.html is missing")
+    return FileResponse(page, media_type="text/html", headers={"Cache-Control": "no-cache"})
 
 
 # ------------------------------------------------------------------ push

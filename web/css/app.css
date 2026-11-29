@@ -1,10 +1,3 @@
-<title>Loopool</title>
-<meta name="claude:viewport-fit-sides" content="cover">
-<meta name="description" content="Pool hall queue and camera referee demo: join by QR, get called to a table, live foul review, ratings, and a livestream for the bar TVs.">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Big+Shoulders:wght@600;800&family=Gochi+Hand&family=IBM+Plex+Mono:wght@400;500&family=Instrument+Sans:wght@400;500;600&display=swap">
-<style>
 /* "Chalkboard": one deliberate dark look for a dim bar. Slate board ground, chalk-white text, chalk-blue actions,
    amber raffle-ticket stubs, chalk lettering for names, felt and wood only where a real table is drawn.
    Presenter layout: phone in a bezel on the left; bar TV and counter tablet stacked on the right. */
@@ -586,4 +579,3 @@ body[data-app="player"] .toast { bottom: calc(84px + env(safe-area-inset-bottom,
 .bapp-camhd { flex-direction: column; align-items: stretch; }
 @media (max-width: 760px) { .bhome { grid-template-columns: minmax(0, 1fr); } .stats.three .stat b { font-size: 24px; } }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
-</style>

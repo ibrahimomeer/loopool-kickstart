@@ -1,4 +1,4 @@
-"""The venue API end to end through FastAPI's test client: the old UI's `/pool?action=` endpoint, the JSON POST form,
+"""The venue API end to end through FastAPI's test client: `POST /api/pool/{action}` (the form the app uses),
 the staff PIN, the email-button page, the camera frame, the app page and the WebSocket push."""
 
 from __future__ import annotations
@@ -47,7 +47,8 @@ def api(tmp_path):
 
 
 def get(client, **params):
-    return client.get("/pool", params=params).json()
+    action = params.pop("action")
+    return client.post(f"/api/pool/{action}", json=params).json()
 
 
 STAFF = {"X-Staff-Pin": PIN}
@@ -97,7 +98,7 @@ def test_a_player_joins_through_the_old_get_endpoint_and_through_json_post(api):
 
 def test_refusals_keep_the_old_shape_with_status_200(api):
     client, _ = api
-    r = client.get("/pool", params={"action": "join", "name": ""})
+    r = client.post("/api/pool/join", json={"name": ""})
     assert r.status_code == 200 and r.json()["ok"] is False
     assert r.json()["error"] == "Please enter your name." and r.json()["code"] == 400 and "tables" in r.json()
     assert get(client, action="nonsense")["error"] == "Unknown action: nonsense"
@@ -105,26 +106,25 @@ def test_refusals_keep_the_old_shape_with_status_200(api):
 
 def test_staff_actions_need_the_pin_and_players_do_not(api):
     client, _ = api
-    no = client.get("/pool", params={"action": "start_match", "table": "T1", "players": "Lee, Sam"}).json()
+    no = client.post("/api/pool/start_match", json={"table": "T1", "players": "Lee, Sam"}).json()
     assert (
         no["ok"] is False
         and no["code"] == 401
         and no["error"] == "Staff PIN required"
         and no["tables"][0]["status"] == "empty"
     )
-    bad = client.get(
-        "/pool",
-        params={"action": "start_match", "table": "T1", "players": "Lee, Sam"},
-        headers={"X-Staff-Pin": "nope"},
+    bad = client.post(
+        "/api/pool/start_match", json={"table": "T1", "players": "Lee, Sam"}, headers={"X-Staff-Pin": "nope"}
     ).json()
     assert bad["code"] == 401
-    ok = client.get(
-        "/pool", params={"action": "start_match", "table": "T1", "players": "Lee, Sam"}, headers=STAFF
+    ok = client.post(
+        "/api/pool/start_match", json={"table": "T1", "players": "Lee, Sam"}, headers=STAFF
     ).json()
     assert ok["ok"] and ok["tables"][0]["status"] == "playing"
-    # the PIN may also ride in the query, for screens that cannot set a header
-    ok2 = client.get("/pool", params={"action": "foul", "table": "T1", "pin": PIN}).json()
-    assert ok2["ok"]
+    # only the header carries the PIN: one in the body is just a parameter that the server ignores (nothing logs it)
+    not_via_body = client.post("/api/pool/foul", json={"table": "T1", "pin": PIN}).json()
+    assert not_via_body["ok"] is False and not_via_body["code"] == 401
+    assert client.post("/api/pool/foul", json={"table": "T1"}, headers=STAFF).json()["ok"]
     assert get(client, action="join", name="Zed", gameType="9-ball")["ok"]  # a player's action needs no PIN
 
 
@@ -140,13 +140,13 @@ def test_every_staff_and_bar_action_is_guarded(api, action):
 def test_without_a_configured_pin_the_server_is_open(tmp_path):
     client, _ = make(pin="", tmp_path=tmp_path)
     with client:
-        r = client.get("/pool", params={"action": "start_match", "table": "T1", "players": "Lee, Sam"}).json()
+        r = client.post("/api/pool/start_match", json={"table": "T1", "players": "Lee, Sam"}).json()
         assert r["ok"]
 
 
 def test_a_game_played_over_the_api(api):
     client, _ = api
-    get_ = lambda **p: client.get("/pool", params=p, headers=STAFF).json()  # noqa: E731
+    get_ = lambda **p: client.post(f"/api/pool/{p.pop('action')}", json=p, headers=STAFF).json()  # noqa: E731
     get_(action="start_match", table="T1", players="Lee, Sam", gameType="8")
     ev = {
         "potted": [],
@@ -216,14 +216,14 @@ def test_the_camera_frame_is_served_when_there_is_one(api):
     assert client.get("/api/tables/T1/frame.jpg").status_code == 404
     rt.frames_dir.mkdir(parents=True)
     (rt.frames_dir / "T1.jpg").write_bytes(b"\xff\xd8\xffJPEGDATA")
-    for url in ("/api/tables/T1/frame.jpg", "/api/tables/t1/frame.jpg", "/pool-frame?table=T1&at=123"):
+    for url in ("/api/tables/T1/frame.jpg", "/api/tables/t1/frame.jpg", "/api/tables/T1/frame.jpg?at=123"):
         r = client.get(url)
         assert (
             r.status_code == 200
             and r.headers["content-type"] == "image/jpeg"
             and r.content.endswith(b"JPEGDATA")
         )
-    assert client.get("/pool-frame?table=../../etc/passwd").status_code == 404
+    assert client.get("/api/tables/..%2F..%2Fetc%2Fpasswd/frame.jpg").status_code in (400, 404)
 
 
 def test_the_app_itself_is_served_at_pool_app(api):
@@ -234,7 +234,7 @@ def test_the_app_itself_is_served_at_pool_app(api):
 
 def test_cross_origin_pages_may_call_the_api_like_before(api):
     client, _ = api
-    r = client.get("/pool?action=state", headers={"Origin": "https://example.org"})
+    r = client.get("/api/state", headers={"Origin": "https://example.org"})
     assert r.headers["access-control-allow-origin"] == "*" and r.headers["cache-control"] == "no-store"
 
 
@@ -248,7 +248,7 @@ def test_the_websocket_sends_the_state_now_and_again_after_every_change(api):
             and first["state"]["tables"][0]["status"] == "empty"
             and "me" not in first["state"]
         )
-        client.get("/pool", params={"action": "join", "name": "Ann", "gameType": "8-ball", "refOnly": "true"})
+        client.post("/api/pool/join", json={"name": "Ann", "gameType": "8-ball", "refOnly": "true"})
         second = ws.receive_json()
         assert second["state"]["tables"][0]["champ"]["name"] == "Ann"
         assert second["state"]["me"]["ticket"] == "A102"  # the push is built for this viewer's own ticket
@@ -276,13 +276,13 @@ def test_a_request_that_changes_nothing_does_not_wake_the_screens(api):
 # ------------------------------------------------------------------ the queue setting over the API (Phase 8)
 def test_the_queue_setting_needs_the_staff_pin_and_shows_in_the_state(api):
     client, _ = api
-    r = client.get("/pool", params={"action": "queue_save", "strategy": "round_robin"}).json()
+    r = client.post("/api/pool/queue_save", json={"strategy": "round_robin"}).json()
     assert r["ok"] is False and r["code"] == 401  # not a player's action
     assert client.get("/api/state").json()["queueRules"]["strategy"] == "skill_matched"  # and nothing changed
-    r = client.get(
-        "/pool", params={"action": "queue_save", "strategy": "round_robin", "maxWaitMin": "20"}, headers=STAFF
+    r = client.post(
+        "/api/pool/queue_save", json={"strategy": "round_robin", "maxWaitMin": "20"}, headers=STAFF
     ).json()
     assert r["ok"] and r["queueRules"]["strategy"] == "round_robin" and r["queueRules"]["maxWaitMin"] == 20
     assert client.get("/api/state").json()["queueRules"]["label"] == "Round robin"
-    bad = client.get("/pool", params={"action": "queue_save", "strategy": "fifo"}, headers=STAFF).json()
+    bad = client.post("/api/pool/queue_save", json={"strategy": "fifo"}, headers=STAFF).json()
     assert bad["ok"] is False and "round robin" in bad["error"]

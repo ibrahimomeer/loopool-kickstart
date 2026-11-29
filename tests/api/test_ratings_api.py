@@ -31,7 +31,7 @@ def client(tmp_path):
 
 
 def act(client, action, **params):
-    return client.get("/pool", params={"action": action, **params}, headers=HEAD).json()
+    return client.post(f"/api/pool/{action}", json=params, headers=HEAD).json()
 
 
 def test_a_finished_game_shows_up_as_whole_ratings_with_the_provisional_mark(client):
@@ -52,18 +52,18 @@ def test_a_finished_game_shows_up_as_whole_ratings_with_the_provisional_mark(cli
 
 
 def test_a_players_own_screen_gets_their_rating_and_uncertainty(client):
-    j = client.get("/pool", params={"action": "join", "name": "Ann", "gameType": "8-ball"}).json()
+    j = client.post("/api/pool/join", json={"name": "Ann", "gameType": "8-ball"}).json()
     me = j["me"]
     assert (me["rating"], me["provisional"], me["rd"]) == (1500, True, 350)
 
 
 def test_a_players_result_after_a_game_says_what_they_gained_in_whole_points(client):
-    client.get("/pool", params={"action": "join", "name": "Lee", "gameType": "8-ball", "refOnly": "true"})
-    client.get("/pool", params={"action": "join", "name": "Sam", "gameType": "8-ball", "refOnly": "true"})
-    client.get("/pool", params={"action": "checkin", "ticket": "A102"})
-    client.get("/pool", params={"action": "checkin", "ticket": "A103"})
+    client.post("/api/pool/join", json={"name": "Lee", "gameType": "8-ball", "refOnly": "true"})
+    client.post("/api/pool/join", json={"name": "Sam", "gameType": "8-ball", "refOnly": "true"})
+    client.post("/api/pool/checkin", json={"ticket": "A102"})
+    client.post("/api/pool/checkin", json={"ticket": "A103"})
     r = act(client, "end_match", table="T1", winner="Lee")
-    me = client.get("/pool", params={"action": "state", "ticket": "A102"}).json()["me"]
+    me = client.post("/api/pool/state", json={"ticket": "A102"}).json()["me"]
     assert me["result"]["won"] and me["result"]["delta"] == 162 and me["result"]["rating"] == 1662
     assert any("+162 rating, now 1662" in t["text"] for t in me["texts"]), me["texts"]
     assert r["ok"]
@@ -91,16 +91,12 @@ def test_every_way_of_reading_the_state_uses_the_configured_rating_system(tmp_pa
         s = Settings(_env_file=None, staff_pin=PIN, data_dir=tmp_path, rating_provisional_rd=line)
         rt = build_runtime(s, store=Store("sqlite://"), clock=Clock())
         with TestClient(create_app(rt)) as c:
-            c.get(
-                "/pool", params={"action": "start_match", "table": "T1", "players": "Lee, Sam"}, headers=HEAD
-            )
-            via_action = c.get(
-                "/pool", params={"action": "end_match", "table": "T1", "winner": "Lee"}, headers=HEAD
+            c.post("/api/pool/start_match", json={"table": "T1", "players": "Lee, Sam"}, headers=HEAD)
+            via_action = c.post(
+                "/api/pool/end_match", json={"table": "T1", "winner": "Lee"}, headers=HEAD
             ).json()
             via_state = c.get("/api/state").json()
-            via_refusal = c.get(
-                "/pool", params={"action": "reset_table", "table": "T1"}
-            ).json()  # no PIN: refused
+            via_refusal = c.post("/api/pool/reset_table", json={"table": "T1"}).json()  # no PIN: refused
             with c.websocket_connect("/ws") as ws:
                 via_socket = ws.receive_json()["state"]
             results[line] = [

@@ -6,8 +6,8 @@ const store = {
   get(k, d) { try { const v = localStorage.getItem('loopool.' + k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } },
   set(k, v) { try { localStorage.setItem('loopool.' + k, JSON.stringify(v)); } catch (e) { /* storage blocked */ } },
 };
-// n8n can serve the page in a sandbox (n8n Cloud always does), where localStorage is blocked.
-// Then the ticket rides in the link instead (#phone&t=A102), so a reload keeps your place in the queue.
+// Where localStorage is blocked (a private window, an embedded page) the ticket rides in the link instead
+// (#phone&t=A102), so a reload keeps your place in the queue.
 const canStore = (() => { try { localStorage.setItem('loopool.t', '1'); localStorage.removeItem('loopool.t'); return true; } catch (e) { return false; } })();
 const hashParts = () => { const raw = location.hash.replace(/^#/, ''), view = raw.split('&')[0], t = /(?:^|&)t=([^&]*)/.exec(raw), inv = /(?:^|&)invite=([^&]*)/.exec(raw), bar = /(?:^|&)bar=([^&]*)/.exec(raw); return { view, ticket: t ? decodeURIComponent(t[1]) : null, invite: inv ? decodeURIComponent(inv[1]).slice(0, 24) : null, bar: bar ? decodeURIComponent(bar[1]).slice(0, 40) : null }; };
 function loadTicket() { return canStore ? store.get('ticket', null) : hashParts().ticket; }
@@ -19,52 +19,90 @@ function saveTicket(t) {
 const SVGNS = 'http://www.w3.org/2000/svg';
 const BALL_COLORS = { 1: '#f2c10f', 2: '#1f4fd0', 3: '#d42a2a', 4: '#6a2f9e', 5: '#ee7712', 6: '#14804b', 7: '#7d1f24', 8: '#151515' };
 const ballColor = b => BALL_COLORS[b > 8 ? b - 8 : b];
-const SCRIPT = buildScript();
-const servedByN8n = /\/pool-app\/?$/.test(location.pathname);
-const VIEWS = ['start', 'player', 'biz', 'live'];   // the start screen, the player app, the bar app and the bar TV (see shell.js)
+const TABLE = { W: 1000, H: 500, R: 11, pockets: [[0, 0], [500, -6], [1000, 0], [0, 500], [500, 506], [1000, 500]] };   // the table as drawn: the server's units (1000 x 500)
+const VIEWS = ['start', 'player', 'biz', 'live'];   // the start screen, the player app, the bar app and the bar TV
 const S = {
-  mode: servedByN8n ? 'live' : store.get('mode', 'demo'),
-  base: servedByN8n ? location.origin + location.pathname.replace(/\/pool-app\/?$/, '') : store.get('base', ''),
-  ticket: null, state: null, local: null, err: null, busy: false, receivedAt: 0,
-  view: 'start', ack: {}, auto: false, lastEv: null, joinOpen: false,
-  draft: { name: 'Alex', email: '', gameType: '8-ball', refOnly: true },
+  ticket: loadTicket(), state: null, err: null, errShown: false, busy: false, receivedAt: 0,
+  view: 'start', ack: {}, joinOpen: false,
+  draft: { name: '', email: '', gameType: '8-ball', refOnly: true },
   sigs: new Map(), tviews: new Map(), qr: '',
 };
-if (S.mode === 'live' && !S.base) S.mode = 'demo';
-if (S.mode === 'live') { S.ticket = loadTicket(); S.draft.name = ''; }
 
-// ---------- data: local engine (demo) or n8n webhooks (live) ----------
+// ---------- the server: one origin, JSON in and out, the venue's staff PIN where it asks for one, state pushed over a WebSocket ----------
+let staffPin = ''; try { staffPin = sessionStorage.getItem('loopool.pin') || ''; } catch (e) { /* storage blocked: the PIN is asked for again */ }
+function askPin(why) {
+  return new Promise(resolve => {
+    const d = $('#pinDlg'), input = $('#pinInput');
+    $('#pinWhy').textContent = why; input.value = '';
+    d.addEventListener('close', () => resolve(d.returnValue === 'ok' && input.value.trim() ? input.value.trim() : null), { once: true });
+    d.returnValue = ''; if (d.showModal) d.showModal(); else resolve(null);
+    setTimeout(() => input.focus(), 50);
+  });
+}
+$('#pinInput').addEventListener('keydown', ev => { if (ev.key === 'Enter') { ev.preventDefault(); $('#pinDlg').close('ok'); } });   // Enter means Continue, not the Cancel button before it
+// Sends a request; if the server answers that a staff PIN is needed, asks for it (twice at most) and sends it again.
+// `refused(response)` says whether an answer means "PIN needed" (the actions answer 200 with code 401 in the body).
+async function pinned(send, refused) {
+  let r;
+  for (let tries = 0; tries < 3; tries++) {
+    r = await send(staffPin ? { 'X-Staff-Pin': staffPin } : {});
+    if (!(await refused(r.clone()))) return r;
+    if (tries === 2) break;
+    const pin = await askPin(tries ? 'That PIN didn’t work. Try again.' : 'Staff actions need the venue’s PIN.');
+    if (!pin) return r;
+    staffPin = pin; try { sessionStorage.setItem('loopool.pin', pin); } catch (e) { /* kept for this page only */ }
+  }
+  staffPin = ''; try { sessionStorage.removeItem('loopool.pin'); } catch (e) { /* nothing stored */ }
+  return r;
+}
+const pinRefusedByStatus = async r => r.status === 401;
+const pinRefusedByAction = async r => { try { const j = await r.json(); return !j.ok && j.code === 401 && j.error === 'Staff PIN required'; } catch (e) { return false; } };
 async function api(action, params) {
   params = Object.assign({}, params || {});
   if (S.ticket && params.ticket == null && action !== 'join') params.ticket = S.ticket;
   if (params.player == null && typeof playerProfile === 'function') { const pp = playerProfile(); if (pp && pp.name) params.player = pp.name; }   // your own stats and rank (player.js)
-  if (S.mode === 'live') {
-    try {
-      const u = new URL(S.base.replace(/\/+$/, '') + '/pool');
-      u.searchParams.set('action', action);
-      Object.entries(params).forEach(([k, v]) => { if (v != null) u.searchParams.set(k, typeof v === 'object' ? JSON.stringify(v) : String(v)); });
-      const r = await fetch(u, { cache: 'no-store' });
-      if (!r.ok) throw new Error('HTTP ' + r.status);
-      const j = await r.json();
-      if (!j || !j.tables) throw new Error('unexpected reply, is this the Pool Referee workflow?');
-      S.err = null; return j;
-    } catch (e) { S.err = e.message || String(e); renderMode(); return null; }
-  }
-  if (!S.local || action === 'reset') S.local = seedState(Date.now());
-  const o = handle(S.local, action, params, Date.now());
-  S.local = o.S;
-  return JSON.parse(JSON.stringify(o.response));
+  const body = JSON.stringify(Object.fromEntries(Object.entries(params).filter(([, v]) => v != null)));
+  try {
+    const r = await pinned(h => fetch('/api/pool/' + encodeURIComponent(action), { method: 'POST', headers: Object.assign({ 'Content-Type': 'application/json' }, h), body, cache: 'no-store' }), pinRefusedByAction);
+    const j = await r.json();
+    if (!j || !j.tables) throw new Error('unexpected reply');
+    S.err = null; S.errShown = false; return j;
+  } catch (e) { S.err = e.message || String(e); if (!S.errShown) { S.errShown = true; toast('Can’t reach the server. Trying again…'); } return null; }
 }
+let pushKey = '';
 function apply(res, quiet) {
   if (!res) return;
   S.state = res; S.receivedAt = Date.now();
   if (res.me && res.me.ticket) S.ticket = res.me.ticket;
   else if (S.ticket && !res.me) S.ticket = null;
-  if (S.mode === 'live') saveTicket(S.ticket);
+  saveTicket(S.ticket);
   if (!res.ok && !quiet) toast(res.error);
+  if (pushKey !== pushKeyNow()) reconnectPush();   // the server pushes the state for one ticket and name: follow changes of either
   render();
 }
 async function act(action, params, quiet) { S.busy = true; const r = await api(action, params); S.busy = false; lastChange = Date.now(); apply(r, quiet); return r; }
+
+// The server pushes the state whenever anything changes (a WebSocket). If the socket is down the page polls instead,
+// and reconnects with a growing pause.
+let ws = null, wsPause = 1000, lastChange = Date.now();
+const pushKeyNow = () => (S.ticket || '') + '|' + ((typeof playerProfile === 'function' && (playerProfile() || {}).name) || '');
+function connectPush() {
+  pushKey = pushKeyNow();
+  const [ticket, player] = pushKey.split('|'), q = new URLSearchParams();
+  if (ticket) q.set('ticket', ticket); if (player) q.set('player', player);
+  try {
+    const sock = ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws' + (q.toString() ? '?' + q : ''));
+    sock.onopen = () => { wsPause = 1000; };
+    sock.onmessage = ev => {
+      if (sock !== ws || pushKey !== pushKeyNow()) return;   // a push for someone we no longer are (a ticket just changed): the new socket brings the right one
+      let m; try { m = JSON.parse(ev.data); } catch (e) { return; }
+      if (m && m.type === 'state' && m.state && !S.busy) apply(m.state, true);
+    };
+    sock.onclose = () => { if (ws === sock) { ws = null; setTimeout(connectPush, wsPause); wsPause = Math.min(wsPause * 2, 15000); } };
+    sock.onerror = () => { try { sock.close(); } catch (e) { /* it is closing anyway */ } };
+  } catch (e) { ws = null; setTimeout(connectPush, wsPause); wsPause = Math.min(wsPause * 2, 15000); }
+}
+function reconnectPush() { const old = ws; ws = null; if (old) { try { old.close(); } catch (e) { /* closed already */ } } connectPush(); }
 
 // ---------- small pieces ----------
 const fmtTime = ms => new Date(ms).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
@@ -103,7 +141,7 @@ const BADGE_NAMES = { sharpshooter: 'sharpshooter', fair_play: 'fair play', best
 const scoreColor = v => v >= 85 ? 'var(--good)' : v >= 70 ? '#a3e635' : v >= 50 ? 'var(--brass)' : 'var(--foul)';
 const scoreChip = s => s && s.score != null ? `<span class="scorechip" style="color:${scoreColor(s.score)}"><b>${s.score}</b><span>${esc(s.grade || '')}</span></span>` : '';
 // The camera referee sends photos, not ball positions: show the real after-shot photo when there is one.
-const photoURL = t => t && t.frameAt && S.mode === 'live' ? S.base.replace(/\/+$/, '') + '/pool-frame?table=' + encodeURIComponent(t.id) + '&at=' + t.frameAt : null;
+const photoURL = t => t && t.frameAt ? '/api/tables/' + encodeURIComponent(t.id) + '/frame.jpg?at=' + t.frameAt : null;
 const photoHTML = (t, cap) => { const u = photoURL(t); return u ? `<div class="shotphoto"><img src="${u}" alt="Photo of ${esc(t.name)} after the last shot"><span class="cap">${esc(cap || 'Camera photo after the last shot')}</span></div>` : ''; };
 function shotLine(s, noScore) {
   let out = esc(s.shooter) + ' ' + pottedText(s.potted) + (s.score != null && !noScore ? ' <span class="dim">(' + s.score + ', ' + esc(s.grade || '') + ')</span>' : '');
@@ -166,7 +204,7 @@ function floorHTML(st, mode) {
 function textsHTML(me) {
   if (!me.texts || !me.texts.length) return '';
   const x = me.texts[0];
-  const via = me.emailOn ? (S.mode === 'live' ? 'Latest email to you' : 'Latest email (demo: not really sent)') : 'Latest update';
+  const via = me.emailOn ? 'Latest email to you' : 'Latest update';
   return `<div class="sms"><small>${via} · ${fmtTime(x.at)}</small><p>${esc(x.text)}</p></div>`;
 }
 
@@ -560,22 +598,10 @@ function renderVenue(el, st) {
 }
 
 // ---------- shell ----------
-function renderMode() {
-  const b = $('#modeBtn');
-  b.className = 'src' + (S.mode === 'live' ? (S.err ? ' err' : ' live') : '');
-  b.textContent = S.mode === 'live' ? (S.err ? 'n8n unreachable' : 'Live from n8n') : 'Demo data';
-}
-function renderControls(st) {
-  const me = st && st.me;
-  const bar = document.querySelector('.controls'); if (bar) bar.style.display = servedByN8n ? 'none' : '';   // demo tools: never on a real venue's page
-  $$('[data-act="quick"], [data-act="reset"]').forEach(b => { b.hidden = S.mode === 'live'; });   // demo data only
-  $('[data-act="quick"]').disabled = !!(me && ['waiting', 'called', 'playing'].includes(me.status));
-}
 function render() {
   $$('.views a').forEach(a => { const on = a.dataset.view === S.view; a.classList.toggle('on', on); if (on) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current'); });
   VIEWS.forEach(v => $('#v-' + v).classList.toggle('on', v === S.view));
-  renderMode();
-  const st = S.state; renderControls(st);
+  const st = S.state;
   if (!st) return;
   const v = S.view;
   if (v === 'player') renderPlayerApp(st);                 // player.js
@@ -640,23 +666,6 @@ async function staffAct(a) {
 // the test buttons (Reset!) or the footer, so the QR code and emails link to #mobile.
 function route() { const h0 = hashParts().view; document.body.classList.toggle('kiosk', h0 === 'tv'); document.body.classList.toggle('tvmode', h0 === 'tv'); if (h0 !== 'tv') document.body.classList.remove('tvfull'); S.view = shellRoute(h0); render(); }   // shell.js maps the address to an app
 
-async function sendShot(silent) {
-  const st = S.state, t = st && cameraTable(st), g = t && t.game;
-  if (!g) { if (!silent) toast('No camera game yet. Press Quick start, or join and check in at Table 1.'); return; }
-  if (g.status === 'review') { if (!silent) toast('Play is paused for the foul review. Decide on the phone.'); return; }
-  if (g.status !== 'live') { if (!silent) toast('This game is over.'); return; }
-  const ev = SCRIPT[g.shots.length];
-  if (!ev) { if (!silent) toast('The recorded game has no more shots.'); return; }
-  S.lastEv = ev; $('#evPre').textContent = JSON.stringify(ev, null, 2);
-  await act('shot', { table: t.id, event: JSON.stringify(ev) });
-}
-async function quickStart() {
-  const r = await act('join', { name: S.draft.name || 'Alex', email: S.draft.email, gameType: '8-ball', refOnly: true });
-  if (!r || !r.ok) return;
-  await act('skip'); const c = await act('checkin');
-  if (c && c.ok) { S.auto = true; toast('You\'re at Table 1 against the table holder. Shots play automatically.'); renderControls(S.state); }
-}
-
 document.addEventListener('click', async e => {
   const a = e.target.closest('[data-act]'); if (!a || a.disabled) return;
   const x = a.dataset.act;
@@ -671,40 +680,21 @@ document.addEventListener('click', async e => {
   else if (x === 'staff') act('staff', { table: a.dataset.t, decision: a.dataset.v });
   else if (x === 'ack') { S.ack[a.dataset.g] = true; render(); }
   else if (x === 'rejoin') playerRejoin();   // player.js: same name and email, and the password once there's an account
-  else if (x === 'done') { S.ticket = null; S.joinOpen = false; if (S.mode === 'live') saveTicket(null); S.sigs.clear(); act('state'); }
+  else if (x === 'done') { S.ticket = null; S.joinOpen = false; saveTicket(null); S.sigs.clear(); act('state'); }
   else if (x === 'ask') { const d = $('#askDlg'); if (d.showModal) { d.showModal(); setTimeout(() => $('#askInput').focus(), 50); } }
   else if (x === 'askclose') $('#askDlg').close();
   else if (x.startsWith('s-')) staffAct(x.slice(2));
-  else if (x === 'quick') quickStart();
-  else if (x === 'skip1') act('advance', { minutes: 1 });
-  else if (x === 'skipturn') act('skip');
-  else if (x === 'shot') sendShot();
-  else if (x === 'auto') { S.auto = !S.auto; renderControls(S.state); if (S.auto) sendShot(true); }
-  else if (x === 'reset') { S.auto = false; S.ack = {}; S.lastEv = null; S.ticket = null; S.joinOpen = false; S.sigs.clear(); S.tviews.forEach(v => { v.stop(); v.key = null; }); await act('reset'); toast('Demo reset'); }
-  else if (x === 'showev') { const d = $('#evDlg'); if (d.showModal) d.showModal(); }
-  else if (x === 'settings') { $('#baseInput').value = S.base || 'http://localhost:5678/webhook'; $('#testRes').textContent = ''; const d = $('#settings'); if (d.showModal) d.showModal(); }
-  else if (x === 'use-demo') { S.mode = 'demo'; S.err = null; S.ticket = null; store.set('mode', 'demo'); $('#settings').close(); S.sigs.clear(); await act('state'); toast('Using demo data in this browser'); }
-  else if (x === 'connect') {
-    const v = $('#baseInput').value.trim(), res = $('#testRes');
-    try { new URL(v); } catch (err) { res.textContent = 'That isn\'t a full URL. It should start with http:// or https://'; return; }
-    const prev = { mode: S.mode, base: S.base };
-    S.mode = 'live'; S.base = v; res.textContent = 'Testing…';
-    const r = await api('state');
-    if (r) { store.set('mode', 'live'); store.set('base', v); S.ticket = loadTicket(); S.sigs.clear(); res.textContent = 'Connected.'; setTimeout(() => $('#settings').close(), 400); apply(r, true); toast('Connected to n8n'); }
-    else { res.textContent = 'Couldn\'t reach n8n (' + S.err + '). Check the workflow is active. A published demo page can\'t call other servers, so open ' + v.replace(/\/+$/, '') + '/pool-app instead.'; S.mode = prev.mode; S.base = prev.base; S.err = null; renderMode(); }
-  }
 });
 window.addEventListener('hashchange', route);
 window.addEventListener('resize', () => { if (S.view === 'live' && S.state) fitTV($('#v-live [data-tv]')); if (S.view === 'biz' && S.state) fitTV($('#v-biz [data-tv]')); });   // the TV canvas follows the screen size
 $('#sTable').addEventListener('change', () => render());
-// ---------- ask the referee (AI agent in n8n: house rules + the live board) ----------
+// ---------- ask the referee (house rules + the live board, in words: /api/ask) ----------
 async function askReferee(q) {
   const log = $('#askLog'), add = (cls, txt) => { const p = document.createElement('p'); p.className = cls; p.textContent = txt; log.appendChild(p); log.scrollTop = log.scrollHeight; return p; };
   add('q', q);
-  if (S.mode !== 'live') { add('a', 'The AI referee is switched off in this demo. On the venue\'s own page it answers from the house rules and the live board.'); return; }
   const p = add('a wait', 'Thinking…');
   try {
-    const u = new URL(S.base.replace(/\/+$/, '') + '/pool-ask');
+    const u = new URL('/api/ask', location.origin);
     u.searchParams.set('q', q); if (S.ticket) u.searchParams.set('ticket', S.ticket);
     const r = await fetch(u, { cache: 'no-store' }); const j = await r.json();
     p.className = 'a'; p.textContent = (j && (j.answer || j.error)) || 'No answer this time. Try again.';
@@ -723,25 +713,13 @@ function makeQR() {
 }
 makeQR();
 route();
-(async () => { apply(await api('state'), true); })();
-// Every call to n8n is one execution, and n8n Cloud plans cap them (Starter: 2,500 a month).
-// So a live page checks gently: every 4 s while something is happening (you're called or playing,
-// or the board changed in the last minute), every 20 s when nothing is going on, never while the tab is hidden.
-let lastSig = '', lastChange = Date.now();
-const boardSig = r => JSON.stringify([r.queue.map(q => q.ticket + q.status), r.tables.map(t => [t.status, t.game && t.game.status, t.game && t.game.shots && t.game.shots.length, t.champ && t.champ.name, t.challenger && [t.challenger.name, t.challenger.present]]), r.feed[0] && r.feed[0].at]);
-function pollDelay() {
-  if (S.mode !== 'live') return 1000;
-  const me = S.state && S.state.me;
-  return (me && ['called', 'playing'].includes(me.status)) || Date.now() - lastChange < 60000 ? 4000 : 20000;
-}
+(async () => { apply(await api('state'), true); connectPush(); })();
+// The socket brings the changes. This slow check is only a safety net (and the whole thing when the socket is down):
+// every 30 s while it is open, every 4 s while it is not, never while the tab is hidden.
 async function poll() {
-  if (!document.hidden && !S.busy) {
-    const r = await api('state');
-    if (r) { const sig = boardSig(r); if (sig !== lastSig) { lastSig = sig; lastChange = Date.now(); } apply(r, true); }
-  }
-  setTimeout(poll, pollDelay());
+  if (!document.hidden && !S.busy) { const r = await api('state'); if (r) { lastChange = Date.now(); apply(r, true); } }
+  setTimeout(poll, ws && ws.readyState === 1 ? 30000 : 4000);
 }
-setTimeout(poll, pollDelay());
-document.addEventListener('visibilitychange', async () => { if (!document.hidden && S.mode === 'live' && !S.busy) { lastChange = Date.now(); const r = await api('state'); if (r) apply(r, true); } });
-setInterval(() => { if (S.mode === 'live' && S.state && !document.hidden) render(); }, 1000);   // countdowns tick between checks
-setInterval(() => { if (S.auto && !S.busy) { const t = S.state && cameraTable(S.state), g = t && t.game; if (g && g.status === 'live') sendShot(true); else if (g && g.status === 'confirm') { S.auto = false; renderControls(S.state); } } }, 2600);
+setTimeout(poll, 4000);
+document.addEventListener('visibilitychange', async () => { if (!document.hidden && !S.busy) { const r = await api('state'); if (r) apply(r, true); } });
+setInterval(() => { if (S.state && !document.hidden) render(); }, 1000);   // countdowns tick between pushes

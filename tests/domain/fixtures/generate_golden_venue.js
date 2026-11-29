@@ -1,4 +1,4 @@
-// Generates old_venue_golden.json: what the ORIGINAL engine (source/src/engine.js) answers for whole venue flows, the
+// Generates old_venue_golden.json: what the ORIGINAL engine (fixtures/legacy/engine.js, a frozen copy) answers for whole venue flows, the
 // complete public state after every request: the queue, check-in, games with real tickets (votes, flags, confirm),
 // results and ratings, staff actions, undo, accounts, the bar profile and events.
 // tests/domain/test_golden_venue.py replays the same requests through the Python code and compares the replies.
@@ -9,7 +9,7 @@
 // The old engine's pretend players are switched off by starting from an empty venue (no fake players, games, bars or
 // walk-ins), which is what the new system starts with.
 const fs = require('fs'), vm = require('vm'), path = require('path');
-const SRC = path.join(__dirname, '..', '..', '..', 'source', 'src');
+const SRC = path.join(__dirname, 'legacy');
 const code = ['engine.js', 'script.js'].map(f => fs.readFileSync(path.join(SRC, f), 'utf8')).join('\n');
 const ctx = vm.createContext({ console, Math, Date, JSON });
 vm.runInContext(code + '\nthis.__api = { handle, seedState, venueProfile };', ctx);

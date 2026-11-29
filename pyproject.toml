@@ -17,7 +17,7 @@ dependencies = [
     "numpy>=1.26",
     "scipy>=1.13",
     "opencv-python>=4.9",
-    "ultralytics>=8.3",      # YOLO (pulls in PyTorch); AGPL-3.0, see PLAN.md risks
+    "ultralytics>=8.3",      # YOLO (pulls in PyTorch); AGPL-3.0, see CHANGELOG.md risks
     "supervision>=0.25",     # detection utilities (ByteTrack moved out of it into `trackers`, see compare extra)
 ]
 

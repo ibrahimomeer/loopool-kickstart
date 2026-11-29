@@ -1,6 +1,6 @@
 """The public state: the one JSON object every screen of the UI polls, field for field as the old engine built it.
 
-The UI depends on this shape (PLAN.md section 2.2), so the names, the units (positions on the 1000 x 500 canvas) and the
+The UI depends on this shape (CHANGELOG.md section 2.2), so the names, the units (positions on the 1000 x 500 canvas) and the
 rules for what is shown (the top ten, the last 14 shots, the badges) are the old ones. Fields the new system adds are
 only ever extra keys, which the old UI ignores.
 """

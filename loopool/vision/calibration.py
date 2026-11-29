@@ -3,7 +3,7 @@
 The user clicks the four corners of the playing surface once (see geometry.py for exactly where that is).
 `Calibration` then converts image pixels <-> table cm and warps a frame into a top-down view in real units.
 
-Detection runs on the original frame and the box centres are mapped through the homography (see PLAN.md
+Detection runs on the original frame and the box centres are mapped through the homography (see CHANGELOG.md
 section 5); the warp here is for the debug view and the calibration preview.
 """
 
