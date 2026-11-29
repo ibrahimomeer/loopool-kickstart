@@ -38,6 +38,9 @@ MAX_SPEED = 1200.0  # cm/s: a hard break is about 800; anything above is noise
 QUIET_SOURCES = ("blob", "rack")
 QUIET_HOLD_S = 0.5  # the table counts as quiet after this long with only sharp detections and nothing over it
 GHOST_UNSEEN_S = 1.0  # a track unseen this long, when the table is quiet and over-full, is a ghost
+REFERENCE_HOLD_S = (
+    1.0  # the ball count must stay the same this long at a quiet moment to count as a reference
+)
 EVIDENCE_MAX_SPEED = 150.0  # a faster ball is blurred: its colours are not trustworthy
 
 
@@ -70,6 +73,7 @@ class EndedTrack:
     pocket: int | None
     identity: int | None
     history: np.ndarray  # rows of (t, x, y, vx, vy)
+    last_seen_t: float | None = None  # the last frame the ball was really detected: when a pot happened
 
 
 @dataclass
@@ -141,6 +145,14 @@ class GatedTracker:
             set()
         )  # identities known to be potted; filled in by the shot logic (Phase 4)
         self._quiet_since: float | None = None
+        # The last "reference" snapshot: (t, balls) at the latest moment the detector saw only sharp balls, nothing
+        # over the table and the same count for REFERENCE_HOLD_S. That is the one moment a count can be trusted:
+        # a ghost beside the cue stick or an arm never survives it. The shot logic reads the table before and after
+        # a stroke from here.
+        self.reference: tuple[float, list[TrackedBall]] | None = None
+        self._ref_count: int | None = None
+        self._ref_since = 0.0
+        self._ref_ready = False
         self._next_id = 1
         self._t: float | None = None
         self._assigned: dict[int, tuple[int | None, float]] = {}
@@ -199,7 +211,10 @@ class GatedTracker:
         self._track_quiet(t, balls, detections)
         self._spawn(free_dets, t)
         self._retire(t)
-        return self._snapshot(t)
+        out = self._snapshot(t)
+        if self._ref_ready and len(out) == self._ref_count:
+            self.reference = (t, out)
+        return out
 
     # ---------- association ----------
     def _gate(self, tr: Track, dt: float) -> float:
@@ -293,6 +308,7 @@ class GatedTracker:
         """Balls on the table can only disappear (potted), never appear. At a quiet moment the detector is reliable,
         so take its count as the truth and clear any ghost track beyond it; between quiet moments the count only
         drops, by one per pot."""
+        self._ref_ready = False
         quiet = (
             all(d.source in QUIET_SOURCES for d in balls)
             and not any(d.kind == "occluder" for d in detections)
@@ -300,12 +316,16 @@ class GatedTracker:
         )
         if not quiet:
             self._quiet_since = None
+            self._ref_count = None
             return
         if self._quiet_since is None:
             self._quiet_since = t
         if t - self._quiet_since < QUIET_HOLD_S:
             return
         self.balls_on_table = len(balls)
+        if len(balls) != self._ref_count:
+            self._ref_count, self._ref_since = len(balls), t
+        self._ref_ready = t - self._ref_since >= REFERENCE_HOLD_S
         alive = [tr for tr in self.tracks.values() if tr.status != "dead"]
         surplus = len(alive) - len(balls)
         if surplus <= 0:
@@ -431,6 +451,7 @@ class GatedTracker:
                 pocket,
                 ident,
                 np.array(tr.history, float).reshape(-1, 5),
+                tr.last_seen_t,
             )
         )
 

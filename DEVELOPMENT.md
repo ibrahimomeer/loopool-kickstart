@@ -77,3 +77,23 @@ Detection is the slow stage (about 40 ms per 1080p frame), so detect once, cache
 
 `test_videos/demo.detections.json.gz` (committed) is the detector's output for the demo video: ball coordinates and
 labels, no pixels. The tracking replay tests run on it, so they need neither the video nor the detector.
+
+## Shots (Phase 4)
+
+A shot is found from the tracker's output: the cue ball leaves its spot fast, and the shot ends when everything has been still for 1.5 s. The record says which ball was hit first, what was potted (number, pocket, time), the cushions, the cue ball's path and speed, and a coarse spin estimate. All from the same detections cache as the tracker:
+
+```bash
+# print every shot, and score them against the ground-truth events file
+.venv/bin/python -m loopool.vision.evaluate_shots test_videos/demo.detections.json.gz \
+    --calibration test_videos/demo.calibration.json --events test_videos/demo.events.json --out out/shots.json
+
+# a review video: only the stretch around each shot, with the cue ball's path, the ball it hit (yellow ring),
+# cushion hits (dots) and pots (a red ring in the pocket, "POT 13")
+.venv/bin/python -m loopool.vision.debug_view test_videos/demo.mp4 --calibration test_videos/demo.calibration.json \
+    --cache test_videos/demo.detections.json.gz --track --shots out/shots.json --only-shots --step 3 \
+    --video-out out/shots.mp4
+```
+
+In code: `ShotPipeline(GatedTracker(table))`, then `balls, finished = pipe.update(t, detections)` once per frame and `pipe.flush()` at the end of a recording. `ShotRecord.to_dict()` is JSON; `to_event_form(table)` is the shape of the old `/pool?action=shot&event=` hook.
+
+`test_videos/demo.events.json` lists the real shots: when, which ball was hit first, what was potted and where. Its `status` field says it is a draft until you have confirmed it against the review video. Tests: `tests/vision/test_shots_sim.py` (end to end on the billiards simulator: pot, scratch, no-rail, bank, kick, thin cut, combination, ghost, hand nudge, arm dropout), `test_shot_events.py` and `test_shots_segmenter.py` (hand-built trajectories) and `tests/replay/test_demo_shots.py` (the whole demo).

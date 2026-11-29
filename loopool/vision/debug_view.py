@@ -13,6 +13,7 @@ Later phases add ball IDs, velocity arrows, trails and detected events to the sa
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 from pathlib import Path
 
@@ -21,6 +22,7 @@ import numpy as np
 
 from .calibration import Calibration
 from .detector import Detection, make_detector
+from .geometry import POCKET_NAMES
 from .source import VideoFileSource, read_frame_at
 from .tracker import TrackedBall
 
@@ -281,6 +283,66 @@ class TopDownView:
             )
 
 
+def draw_shot_overlay(view: TopDownView, img: np.ndarray, shots: list[dict], t: float) -> None:
+    """Draw the events of the shot in progress (or just finished) on the top-down map: the cue ball's path so far,
+    a ring on the ball that was hit first, a dot at each cushion hit, a ring in the pocket for each pot, and a
+    one-line summary. `shots` are ShotRecord.to_dict() dicts; nothing is drawn outside a shot's clip window."""
+    s = next((s for s in shots if s["clip"][0] <= t <= s["clip"][1]), None)
+    if s is None:
+        return
+    tab = view.cal.table
+    r = round(tab.ball_radius * view.s)
+    pts = [(x, y) for tt, x, y in s["cue_path"] if tt <= t]
+    if len(pts) > 1:
+        _poly(img, np.array([view.p(x, y) for x, y in pts], float), (255, 255, 255), 3)
+    cv2.circle(img, view.p(*s["cue_start"]), r + 3, (255, 255, 255), 2, cv2.LINE_AA)
+    fc = s["first_contact"]
+    if fc and t >= fc["t"]:
+        c = view.p(fc["x"], fc["y"])
+        cv2.circle(img, c, round(r * 1.7), (0, 235, 255), 3, cv2.LINE_AA)
+        who = "?" if fc["identity"] is None else str(fc["identity"])
+        cv2.putText(
+            img,
+            f"hit {who}",
+            (c[0] + r + 4, c[1] - r - 6),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.7,
+            (0, 235, 255),
+            2,
+            cv2.LINE_AA,
+        )
+    for cu in s["cushions"]:
+        if t >= cu["t"]:
+            cv2.circle(img, view.p(cu["x"], cu["y"]), 5, (255, 220, 0), -1, cv2.LINE_AA)
+    pots = []
+    for pt in s["potted"]:
+        who = "?" if pt["identity"] is None else str(pt["identity"])
+        pk = pt["pocket"]
+        pots.append(f"{who}" + (f"->{POCKET_NAMES[pk]}" if pk is not None else ""))
+        when = pt["t"] if pt["t"] is not None else s["end_t"]
+        if t >= when and pk is not None:
+            c = view.p(tab.pockets[pk].x, tab.pockets[pk].y)
+            cv2.circle(img, c, round(tab.pocket_radius * view.s) + 6, FOUL, 4, cv2.LINE_AA)
+            cv2.putText(
+                img,
+                f"POT {who}",
+                (c[0] - 40, c[1] + (36 if tab.pockets[pk].y < 1 else -26)),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.9,
+                FOUL,
+                3,
+                cv2.LINE_AA,
+            )
+    hit = "nothing" if not fc else ("?" if fc["identity"] is None else str(fc["identity"]))
+    speed = "?" if s["cue_launch_speed"] is None else f"{s['cue_launch_speed']:.0f}"
+    line = f"SHOT {s['shot_id']}  cue {speed} cm/s  hit {hit}  potted [{', '.join(pots)}]" + (
+        "  SCRATCH" if s["scratch"] else ""
+    )
+    (tw, th), _ = cv2.getTextSize(line, cv2.FONT_HERSHEY_SIMPLEX, 0.8, 2)
+    cv2.rectangle(img, (6, 6), (tw + 18, th + 22), (20, 20, 20), -1)
+    cv2.putText(img, line, (12, th + 12), cv2.FONT_HERSHEY_SIMPLEX, 0.8, CHALK, 2, cv2.LINE_AA)
+
+
 def side_by_side(
     frame: np.ndarray,
     cal: Calibration,
@@ -290,6 +352,8 @@ def side_by_side(
     detections: list[Detection] | None = None,
     tracks: list[TrackedBall] | None = None,
     trails: dict[int, list[tuple[float, float]]] | None = None,
+    shots: list[dict] | None = None,
+    t: float = 0.0,
 ) -> np.ndarray:
     """Overlay on the camera frame (left) next to the top-down map (right), both `height` px tall."""
     left = draw_overlay(frame, cal, detections, tracks, trails)
@@ -298,6 +362,8 @@ def side_by_side(
     )
     view = TopDownView(cal, px_per_cm=6.0)
     right = view.canvas(frame, detections, tracks, trails)
+    if shots:
+        draw_shot_overlay(view, right, shots, t)
     right = cv2.resize(
         right, (round(right.shape[1] * height / right.shape[0]), height), interpolation=cv2.INTER_AREA
     )
@@ -340,6 +406,14 @@ def main(argv: list[str] | None = None) -> int:
         help="run the tracker over the cache and draw tracks, velocity arrows and trails",
     )
     ap.add_argument("--trail-s", type=float, default=1.5, help="seconds of trail to draw")
+    ap.add_argument(
+        "--shots",
+        type=Path,
+        help="shots JSON (python -m loopool.vision.evaluate_shots --out ...) to draw: cue path, first contact, pots",
+    )
+    ap.add_argument(
+        "--only-shots", action="store_true", help="video: only the stretch around each shot, back to back"
+    )
     args = ap.parse_args(argv)
     try:
         cal = Calibration.load(args.calibration)
@@ -373,7 +447,9 @@ def main(argv: list[str] | None = None) -> int:
                         for tb in out
                     }
 
-        def draw(img: np.ndarray, label: str, index: int | None = None) -> np.ndarray:
+        shots = json.loads(args.shots.read_text()) if args.shots else None
+
+        def draw(img: np.ndarray, label: str, index: int | None = None, t: float = 0.0) -> np.ndarray:
             dets = (
                 cached.get(index)
                 if args.cache and not args.track
@@ -382,28 +458,33 @@ def main(argv: list[str] | None = None) -> int:
             return side_by_side(
                 img, cal, height=args.height, label=label, detections=dets,
                 tracks=tracked.get(index) if args.track else None, trails=trail_of.get(index) if args.track else None,
+                shots=shots, t=t,
             )  # fmt: skip
 
         for t in args.t:
             f = read_frame_at(args.video, t)
             path = args.out / f"debug_t{t:07.2f}.png"
-            cv2.imwrite(str(path), draw(f.image, f"t={f.t:.2f}s", f.index))
+            cv2.imwrite(str(path), draw(f.image, f"t={f.t:.2f}s", f.index, f.t))
             print(path)
         if args.video_out:
             args.video_out.parent.mkdir(parents=True, exist_ok=True)
             writer = None
-            with VideoFileSource(args.video, step=args.step, start_s=args.start, end_s=args.end) as src:
-                fps = src.info.fps / args.step
-                for f in src.frames():
-                    img = draw(f.image, f"t={f.t:.2f}s", f.index)
-                    if writer is None:
-                        writer = cv2.VideoWriter(
-                            str(args.video_out),
-                            cv2.VideoWriter_fourcc(*"mp4v"),
-                            fps,
-                            (img.shape[1], img.shape[0]),
-                        )
-                    writer.write(img)
+            windows = [(args.start, args.end)]
+            if args.only_shots and shots:
+                windows = [(max(0.0, sh["clip"][0]), sh["clip"][1] + 1.0) for sh in shots]
+            for w0, w1 in windows:
+                with VideoFileSource(args.video, step=args.step, start_s=w0, end_s=w1) as src:
+                    fps = src.info.fps / args.step
+                    for f in src.frames():
+                        img = draw(f.image, f"t={f.t:.2f}s", f.index, f.t)
+                        if writer is None:
+                            writer = cv2.VideoWriter(
+                                str(args.video_out),
+                                cv2.VideoWriter_fourcc(*"mp4v"),
+                                fps,
+                                (img.shape[1], img.shape[0]),
+                            )
+                        writer.write(img)
             if writer is not None:
                 writer.release()
             print(args.video_out)

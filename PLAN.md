@@ -322,7 +322,45 @@ Original scope:
 - **Technical risk to flag:** ByteTrack is IoU-based. A ball that moves more than one ball diameter between frames has **zero IoU** with its previous box. At the demo video's ~50 px balls and 60 fps that is anything faster than roughly 3.4 m/s, which a firm shot or a break easily exceeds. I will therefore gate association with the Kalman-predicted position and add ball-specific constraints (unique IDs, no new balls appearing, count never increases). I will measure ID switches on the demo video for plain ByteTrack vs the gated version and report before choosing.
 - **Tests:** synthetic tracks (straight roll, collision, short dropout); replay: ID-switch count and stationary-ball jitter below thresholds.
 
-### Phase 4: shot segmentation and physics events
+### Phase 4: shot segmentation and physics events — DONE
+
+**What was built** (`loopool/vision/`):
+- `shots.py`: `ShotSegmenter` (the state machine) and `ShotPipeline` (tracker + segmenter, which is how the rest of the system will use them: `balls, finished_shots = pipe.update(t, detections)`).
+- `shot_events.py`: pure functions for what happened inside a shot: following the cue ball, first contact, cushion hits, a spin estimate, matching the table before and after, resolving pots.
+- `shotrecord.py`: `ShotRecord` (plain JSON) and `to_event_form()`, the shape of the old `/pool?action=shot&event=` hook (`potted`, `firstContact`, `cueBallPotted`, `confidence`, `positions` in UI units, `cuePath`, `pockets`).
+- `evaluate_shots.py`: run the pipeline over a detections cache and score it against `test_videos/demo.events.json`.
+- Debug view: `--shots out/shots.json [--only-shots]` draws the cue ball's path, a ring on the ball it hit, a dot at each cushion hit and a ring in the pocket for each pot, with a one-line summary.
+- Two small additions to the Phase 3 tracker (its tests are unchanged): `GatedTracker.reference` (the latest quiet-moment snapshot of the table) and `EndedTrack.last_seen_t` (when a pot really happened, a moment before the track is closed).
+
+**Result on the demo** (11 strokes, 9 pots, 203 s):
+
+| | Result |
+|---|---|
+| Strokes found / real / extra | **11 / 11 / 0**, start times within 40 ms |
+| Balls potted, in order | **13, 3, 6, 1, 7, 2, 4, 5, 8**, each with a pocket exit seen (pockets BL, TR, TR, BM, TM, TL, BL, TR, BM) |
+| Ball count before / after each shot vs the detector's quiet counts | **11 / 11** (16 down to 7) |
+| First ball hit | 10 of 10 checked agree with the draft; 3 are low-confidence guesses (0.35) because the cue ball was blurred |
+| False shots / false pots from ghosts | **0** (the stick tip at 3.55 s; a pocket exit at 64.9 s that was the stick, not a ball) |
+| Cost | tracker plus shot logic 1.05 ms per frame; the shot logic's own share is within measurement noise (under 0.1 ms) |
+
+**What the real video taught** (the Phase 3 hand-off notes were not enough):
+- **Around every stroke the table is full of ghosts.** The cue stick's tip, the player's hand and sleeve become "balls": sharp ones that last seconds and are tracked, so the tracker's live ball count was off by one at most strokes, and one ghost by the left cushion even carried a firm number (it was read as the 10, with 96% confidence). Counting pots from the live count, as the plan said, produced false pots. So the table before and after a stroke is read from **reference snapshots**: the last moment the detector saw only sharp balls with nothing over the table and the same count for a second (the same test as the Phase 3 yardstick). When the arm hovers and there is no such moment, the segmenter uses what the previous shot left behind (balls only ever leave), or the live tracks, and **says so in the record's notes**.
+- **A pot needs positive evidence**: it left the table and either its own track ran into a pocket, or its number is firmly known. A ghost that comes and goes is reported in the notes, never as a pot.
+- **A stroke is the cue ball leaving its spot fast** (resting at least 0.5 s, 80 cm/s and 4 cm within 0.3 s). While a cue ball is recognised and still at rest, nothing else moving counts. This rejects the stick tip dashing off, and hands brushing balls at 30-40 cm/s.
+- **Track ids swap at a stop shot** (the cue ball stops dead, the ball it hit carries on, and the tracker's cue track follows the moving one into the pocket). So the exit is paired with the vanished ball whose spot the track passed over, the ball hit first is read from the cue ball's position *before* anything moved, and cushion hits after the first contact are labelled just "ball".
+- **The tracker's velocity of a blurred cue ball is wrong** (its launch speed for the break was 74 cm/s; a break is several m/s). The record's `cue_launch_speed` is distance over time from the cue ball's spot to the first contact when that is at least 30 cm, else the tracker's own speed, and `cue_speed_source` says which.
+
+**Known limits (not hidden):**
+- **Three of 11 strokes lose the blurred cue ball** (82, 109 and 187 s). The record flags `cue_path_complete: false` (a check that the tracked cue ball ends where the cue ball really came to rest), gives no spin and a lower confidence. The first contact and the pots are still right there, because they come from the resting tables, not from the cue ball's track.
+- **Spin is a coarse estimate of vertical spin only** (follow / stun / draw with a confidence of at most 0.6). On the demo it is reported for 6 of the 8 clean paths (follow x4, stun, draw). There is no ground truth for spin, so those readings are untested against reality. **Side spin is not estimated**: at 1080p / 60 fps it is smaller than the measurement noise.
+- **No scratch and no no-rail foul happens in the demo**, so both are tested only on the billiards simulator (and unit tests), not on real footage. Ball-in-hand after a scratch (the player places the cue ball by hand) is not handled yet.
+- **The break's "balls before" has no quiet moment** (the stick and arm are over the table), so it uses the tracked balls at rest, and says so.
+- A real pot of a ball with no readable number and no exit seen (a track born in the middle of the shot) is not reported as a pot; it appears in the notes. None occurs in the demo.
+- **`demo.events.json` is a draft derived from the pipeline's output and spot-checked against the video frames**, not an independent hand labelling. The counts it holds are independent (the detector's); the ball **numbers** are the least certain part. Please confirm it with `out/phase4_shots.mp4`, and correct anything wrong.
+
+**Hand-off to Phase 5 (the rules engine):** a `ShotRecord` gives `first_contact` (number, confidence), `potted` (number, pocket, time, confidence, whether an exit was seen), `scratch`, `no_contact`, `no_rail` (None when there was no contact), `balls_before/after`, `confidence` and `notes`. Low-confidence calls (`first_contact.confidence`, `confidence`) are what should go to the "possible foul" review path; the thresholds belong in config. The old "4 balls to a rail on the break" rule cannot be checked reliably from this (tracks swap at collisions, so who bounced is unknown): keep it manual/off.
+
+Original scope:
 - State machine: all still → cue ball moves = SHOT START; all still for ~1.5 s = SHOT END (frame-time based). Deterministic code, no LLM.
 - Events: **first contact** (cue velocity changes sharply within ~2 radii of a ball that then moves), **pot** (a ball vanishes inside a pocket zone, not just an occlusion), **cushion hit** (normal velocity component reverses near a rail), **scratch** (cue ball potted), **no-rail foul** (after first contact, no ball touches a cushion and nothing is potted), **cue peak speed**, **spin estimate** (deflection of the post-contact cue direction against the tangent line: ≈90° stun, forward curve follow, backward draw; side-spin from rail rebound angle if feasible). Spin is labelled an *estimate* with a confidence; spin shows up as a few degrees of path deflection, so even at 1080p60 I expect low confidence on soft shots.
 - Output `ShotRecord` JSON (shooter filled in by the rules layer, potted, first ball hit, cushions, fouls, speed, spin, cue start/end, full trajectories) and a mapping to the UI shapes (`positions`, `lastShot.cuePath`, `pockets`) and to the existing event-form fields.
