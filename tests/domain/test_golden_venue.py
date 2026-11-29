@@ -2,7 +2,7 @@
 staff actions, undo, accounts, the bar profile and events. `fixtures/old_venue_golden.json` holds the complete public
 state the old engine answered with after every request of 14 flows (224 requests), recorded from an empty venue (the old
 engine's pretend players are not part of the new system). The Python `handle` must answer identically, with the old Elo
-supplied as the rating system (the app itself rates with Glicko-2) and without the three keys the new screens add."""
+supplied as the rating system (the app itself rates with Glicko-2) and without the four keys the new screens add."""
 
 from __future__ import annotations
 
@@ -19,9 +19,9 @@ from loopool.domain.state import new_venue_state
 from .legacy_elo import LegacyElo
 
 # The old engine rated with Elo (tests/domain/legacy_elo.py supplies it here), and its screens did not know about the
-# provisional mark, the RD or win chances that the rating system now adds. Those three keys are the only difference.
+# provisional mark, the RD, win chances or starting rating that the rating system now adds. Those four keys are the only difference.
 OLD_OPTIONS = replace(RuleOptions.legacy(), ratings=LegacyElo())
-NEW_KEYS = {"provisional", "rd", "winProb"}
+NEW_KEYS = {"provisional", "rd", "winProb", "startRating"}
 
 GOLDEN = json.loads((Path(__file__).parent / "fixtures" / "old_venue_golden.json").read_text())
 NOW = GOLDEN["now"]

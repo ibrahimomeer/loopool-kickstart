@@ -166,7 +166,8 @@ function renderHome(el, st) {
       </section>` : `<section class="bestbar"><span class="label">Right now</span><h1 class="h1">No bars are<br>open nearby</h1><p class="lede">Check the bars list for opening hours and events.</p></section>`}
     <div class="two"><button class="quiet" data-act="p-scan">${APP_ICONS.qr}Scan a QR code</button><button class="quiet" data-act="ptab" data-v="bars">See ${others > 0 ? others + ' other' : 'all'} bars</button></div>
     <section class="barsec"><span class="label">Your stats</span>
-      ${my ? `<div class="stats three"><div class="stat"><b>${my.rating}</b><span>Elo rating</span></div><div class="stat"><b>#${my.rank}</b><span>of ${my.of} players</span></div><div class="stat"><b>${my.w}–${my.l}</b><span>won–lost</span></div></div>` : '<p class="lede" style="font-size:14px">Everyone starts at 1200. Play a rated game on a camera table to get your rating.</p>'}
+      ${my ? `<div class="stats three"><div class="stat"><b>${rtg(my)}</b><span>Rating</span></div><div class="stat"><b>#${my.rank}</b><span>of ${my.of} players</span></div><div class="stat"><b>${my.w}–${my.l}</b><span>won–lost</span></div></div>` : `<p class="lede" style="font-size:14px">Everyone starts at ${st.rules.startRating || 1200}. Play a rated game on a camera table to get your rating.</p>`}
+      ${my && my.provisional ? '<p class="lede" style="font-size:13px">The ? means your rating is still settling: it moves faster at first.</p>' : ''}
     </section>
     <section class="barsec"><span class="label">Your games</span>${games ? `<div class="results">${games}</div>` : '<p class="lede" style="font-size:14px">No games yet. Join a queue to play your first.</p>'}</section>
   </div>`;
@@ -296,13 +297,13 @@ function renderRanksTab(el, st) {
   const sig = JSON.stringify([st.leaderboard, st.my, st.venue.name, P && P.account]);
   if (PAPP.sig.ranks === sig) return; PAPP.sig.ranks = sig;
   const my = st.my, L = st.leaderboard;
-  const row = (p, i, me) => `<div class="${me ? 'me' : ''}"${me ? ' aria-current="true"' : ''}><span>${i}</span><span>${esc(p.name)}${me ? ' <span class="youtag">You</span>' : ''}</span><span>${p.rating}</span></div>`;
+  const row = (p, i, me) => `<div class="${me ? 'me' : ''}"${me ? ' aria-current="true"' : ''}><span>${i}</span><span>${esc(p.name)}${me ? ' <span class="youtag">You</span>' : ''}</span><span>${rtg(p)}</span></div>`;
   let rows = L.map((p, i) => row(p, i + 1, my && p.pid === my.pid)).join('');
   if (my && my.rank > L.length) rows += '<div><span>…</span><span></span><span></span></div>' + row(my, my.rank, true);
-  el.innerHTML = `<div class="ph">${backBtn('ptab" data-v="home', 'Home')}<h1 class="h1">Ranks</h1><span class="label">${esc(st.venue.name)} · Elo ratings</span>
-    ${my ? `<div class="mycard"><div><span class="label">Your rating</span><b>${my.rating}</b></div><div><span class="label">Your place</span><b>#${my.rank}</b><small>of ${my.of}</small></div><div><span class="label">Record</span><b>${my.w}–${my.l}</b></div></div>` : '<p class="lede">Join a queue and play a rated game on a camera table to get your rating. Everyone starts at 1200.</p>'}
+  el.innerHTML = `<div class="ph">${backBtn('ptab" data-v="home', 'Home')}<h1 class="h1">Ranks</h1><span class="label">${esc(st.venue.name)} · Ratings</span>
+    ${my ? `<div class="mycard"><div><span class="label">Your rating</span><b>${rtg(my)}</b></div><div><span class="label">Your place</span><b>#${my.rank}</b><small>of ${my.of}</small></div><div><span class="label">Record</span><b>${my.w}–${my.l}</b></div></div>` : `<p class="lede">Join a queue and play a rated game on a camera table to get your rating. Everyone starts at ${st.rules.startRating || 1200}.</p>`}
     <div class="lb ranks">${rows}</div>
-    <p class="lede" style="font-size:13px">Beating a higher-rated player moves you up more. Only games on a camera table are rated.</p>
+    <p class="lede" style="font-size:13px">Beating a higher-rated player moves you up more. Only games on a camera table are rated.${L.some(p => p.provisional) || (my && my.provisional) ? ' A ? after a rating means it is still settling.' : ''}</p>
     ${P && !P.account ? '<div class="notice"><b>Set up your profile</b><span>Add a password so your rating and games stay yours, on any phone.</span><button class="b go" data-act="p-setup">Set up my profile</button></div>' : ''}</div>`;
   const meRow = $('.lb.ranks .me', el); if (meRow && meRow.scrollIntoView && PAPP.tab === 'ranks') meRow.scrollIntoView({ block: 'nearest' });
 }
@@ -310,7 +311,7 @@ function renderRanksTab(el, st) {
 // ---------- Me: profile, account, invite, switch to the bar app, log out ----------
 function renderMeTab(el, st) {
   const P = playerProfile();
-  const sig = JSON.stringify([P, favs().length, st.my && st.my.rating]);
+  const sig = JSON.stringify([P, favs().length, st.my && rtg(st.my)]);
   if (PAPP.sig.me === sig || el.contains(document.activeElement) && document.activeElement.tagName === 'INPUT') return; PAPP.sig.me = sig;
   const initials = P.name.split(/\s+/).map(w => w[0]).join('').slice(0, 2).toUpperCase();
   el.innerHTML = `<div class="ph">${backBtn('ptab" data-v="home', 'Home')}

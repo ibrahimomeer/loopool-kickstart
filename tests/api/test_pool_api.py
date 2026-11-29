@@ -73,6 +73,7 @@ def test_the_state_has_every_field_the_ui_reads(api):
     assert [t["id"] for t in s["tables"]] == ["T1", "T2", "T3", "T4"] and s["rules"] == {
         "maxWins": 3,
         "checkinSec": 180,
+        "startRating": 1500,  # new in Phase 7: the UI says what a new player starts at
     }
     assert (
         s["tables"][0]["camera"] is True

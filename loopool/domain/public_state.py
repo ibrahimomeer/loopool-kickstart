@@ -176,7 +176,7 @@ def public_state(
         "ok": True,
         "now": now,
         "venue": s.venue,
-        "rules": {"maxWins": MAX_WINS, "checkinSec": CHECKIN_SEC},
+        "rules": {"maxWins": MAX_WINS, "checkinSec": CHECKIN_SEC, "startRating": s.ratings.start_rating()},
         "tables": tables,
         "queue": queue,
         "leaderboard": board[:10],

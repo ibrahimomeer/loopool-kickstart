@@ -2674,7 +2674,8 @@ function renderHome(el, st) {
       </section>` : `<section class="bestbar"><span class="label">Right now</span><h1 class="h1">No bars are<br>open nearby</h1><p class="lede">Check the bars list for opening hours and events.</p></section>`}
     <div class="two"><button class="quiet" data-act="p-scan">${APP_ICONS.qr}Scan a QR code</button><button class="quiet" data-act="ptab" data-v="bars">See ${others > 0 ? others + ' other' : 'all'} bars</button></div>
     <section class="barsec"><span class="label">Your stats</span>
-      ${my ? `<div class="stats three"><div class="stat"><b>${my.rating}</b><span>Elo rating</span></div><div class="stat"><b>#${my.rank}</b><span>of ${my.of} players</span></div><div class="stat"><b>${my.w}–${my.l}</b><span>won–lost</span></div></div>` : '<p class="lede" style="font-size:14px">Everyone starts at 1200. Play a rated game on a camera table to get your rating.</p>'}
+      ${my ? `<div class="stats three"><div class="stat"><b>${rtg(my)}</b><span>Rating</span></div><div class="stat"><b>#${my.rank}</b><span>of ${my.of} players</span></div><div class="stat"><b>${my.w}–${my.l}</b><span>won–lost</span></div></div>` : `<p class="lede" style="font-size:14px">Everyone starts at ${st.rules.startRating || 1200}. Play a rated game on a camera table to get your rating.</p>`}
+      ${my && my.provisional ? '<p class="lede" style="font-size:13px">The ? means your rating is still settling: it moves faster at first.</p>' : ''}
     </section>
     <section class="barsec"><span class="label">Your games</span>${games ? `<div class="results">${games}</div>` : '<p class="lede" style="font-size:14px">No games yet. Join a queue to play your first.</p>'}</section>
   </div>`;
@@ -2804,13 +2805,13 @@ function renderRanksTab(el, st) {
   const sig = JSON.stringify([st.leaderboard, st.my, st.venue.name, P && P.account]);
   if (PAPP.sig.ranks === sig) return; PAPP.sig.ranks = sig;
   const my = st.my, L = st.leaderboard;
-  const row = (p, i, me) => `<div class="${me ? 'me' : ''}"${me ? ' aria-current="true"' : ''}><span>${i}</span><span>${esc(p.name)}${me ? ' <span class="youtag">You</span>' : ''}</span><span>${p.rating}</span></div>`;
+  const row = (p, i, me) => `<div class="${me ? 'me' : ''}"${me ? ' aria-current="true"' : ''}><span>${i}</span><span>${esc(p.name)}${me ? ' <span class="youtag">You</span>' : ''}</span><span>${rtg(p)}</span></div>`;
   let rows = L.map((p, i) => row(p, i + 1, my && p.pid === my.pid)).join('');
   if (my && my.rank > L.length) rows += '<div><span>…</span><span></span><span></span></div>' + row(my, my.rank, true);
-  el.innerHTML = `<div class="ph">${backBtn('ptab" data-v="home', 'Home')}<h1 class="h1">Ranks</h1><span class="label">${esc(st.venue.name)} · Elo ratings</span>
-    ${my ? `<div class="mycard"><div><span class="label">Your rating</span><b>${my.rating}</b></div><div><span class="label">Your place</span><b>#${my.rank}</b><small>of ${my.of}</small></div><div><span class="label">Record</span><b>${my.w}–${my.l}</b></div></div>` : '<p class="lede">Join a queue and play a rated game on a camera table to get your rating. Everyone starts at 1200.</p>'}
+  el.innerHTML = `<div class="ph">${backBtn('ptab" data-v="home', 'Home')}<h1 class="h1">Ranks</h1><span class="label">${esc(st.venue.name)} · Ratings</span>
+    ${my ? `<div class="mycard"><div><span class="label">Your rating</span><b>${rtg(my)}</b></div><div><span class="label">Your place</span><b>#${my.rank}</b><small>of ${my.of}</small></div><div><span class="label">Record</span><b>${my.w}–${my.l}</b></div></div>` : `<p class="lede">Join a queue and play a rated game on a camera table to get your rating. Everyone starts at ${st.rules.startRating || 1200}.</p>`}
     <div class="lb ranks">${rows}</div>
-    <p class="lede" style="font-size:13px">Beating a higher-rated player moves you up more. Only games on a camera table are rated.</p>
+    <p class="lede" style="font-size:13px">Beating a higher-rated player moves you up more. Only games on a camera table are rated.${L.some(p => p.provisional) || (my && my.provisional) ? ' A ? after a rating means it is still settling.' : ''}</p>
     ${P && !P.account ? '<div class="notice"><b>Set up your profile</b><span>Add a password so your rating and games stay yours, on any phone.</span><button class="b go" data-act="p-setup">Set up my profile</button></div>' : ''}</div>`;
   const meRow = $('.lb.ranks .me', el); if (meRow && meRow.scrollIntoView && PAPP.tab === 'ranks') meRow.scrollIntoView({ block: 'nearest' });
 }
@@ -2818,7 +2819,7 @@ function renderRanksTab(el, st) {
 // ---------- Me: profile, account, invite, switch to the bar app, log out ----------
 function renderMeTab(el, st) {
   const P = playerProfile();
-  const sig = JSON.stringify([P, favs().length, st.my && st.my.rating]);
+  const sig = JSON.stringify([P, favs().length, st.my && rtg(st.my)]);
   if (PAPP.sig.me === sig || el.contains(document.activeElement) && document.activeElement.tagName === 'INPUT') return; PAPP.sig.me = sig;
   const initials = P.name.split(/\s+/).map(w => w[0]).join('').slice(0, 2).toUpperCase();
   el.innerHTML = `<div class="ph">${backBtn('ptab" data-v="home', 'Home')}
@@ -3047,11 +3048,15 @@ function shotLine(s, noScore) {
   if (s.note) out += '. ' + esc(s.note.replace(/^.*takes /, 'Takes '));
   return out;
 }
+// Ratings are Glicko-2 on the server: a "?" after a rating means it is still settling (provisional), and a table's winProb
+// is each side's chance of winning in percent. A server that says neither (the in-browser demo) shows plain numbers.
+function rtg(x) { return x.rating + (x.provisional ? '?' : ''); }
+function odds(t, side) { return t && t.winProb ? t.winProb[side] + '% to win' : ''; }
 function lbHTML(st, pid, top) {
   const L = st.leaderboard, mine = L.findIndex(p => p.pid === pid);
   const rows = L.slice(0, top).map((p, i) => [i, p]);
   if (mine >= top) rows.push(['gap'], [mine, L[mine]]);
-  return `<div class="lb">${rows.map(r => r[0] === 'gap' ? '<div><span>…</span><span></span><span></span></div>' : `<div class="${r[1].pid === pid ? 'me' : ''}"><span>${r[0] + 1}</span><span>${esc(r[1].name)}${r[1].pid === pid ? ' (you)' : ''}</span><span>${r[1].rating}</span></div>`).join('')}</div>`;
+  return `<div class="lb">${rows.map(r => r[0] === 'gap' ? '<div><span>…</span><span></span><span></span></div>' : `<div class="${r[1].pid === pid ? 'me' : ''}"><span>${r[0] + 1}</span><span>${esc(r[1].name)}${r[1].pid === pid ? ' (you)' : ''}</span><span>${rtg(r[1])}</span></div>`).join('')}</div>`;
 }
 function boardHTML(st, opts) {
   opts = opts || {};
@@ -3215,7 +3220,7 @@ function renderPhone(el, st, key) {
   if (scr === 'join') data = [S.draft.gameType, S.draft.refOnly];
   else if (scr === 'landing') data = [st.tables.map(x => [x.status, x.game && x.game.minutes, x.game && x.game.left, x.champ && x.champ.name, x.challenger && x.challenger.name]), me && me.status];
   else if (scr === 'called') data = [me, liveLeft(t && t[me.side] && t[me.side].checkinLeft), t && t[me.side === 'champ' ? 'challenger' : 'champ']];
-  else data = [me, g ? [g.status, g.turn, g.shots && g.shots.length, g.review && [g.review.votes, g.review.staff], g.confirm, g.winner] : null, t && [t.status, t.streak, t.champ && t.champ.name, t.challenger && [t.challenger.name, t.challenger.present, liveLeft(t.challenger.checkinLeft)]], scr === 'queue' ? st.queue : null, scr === 'result' ? st.leaderboard.map(p => p.rating) : null];
+  else data = [me, g ? [g.status, g.turn, g.shots && g.shots.length, g.review && [g.review.votes, g.review.staff], g.confirm, g.winner] : null, t && [t.status, t.streak, t.champ && t.champ.name, t.challenger && [t.challenger.name, t.challenger.present, liveLeft(t.challenger.checkinLeft)]], scr === 'queue' ? st.queue : null, scr === 'result' ? st.leaderboard.map(rtg) : null, t && t.winProb];
   const sig = scr + JSON.stringify(data);
   if (S.sigs.get(el) === sig) return;
   S.sigs.set(el, sig);
@@ -3271,7 +3276,7 @@ const PHONE = {
     return `${topBar(`<span class="mono" style="font-size:13px;color:var(--brass)">${esc(me.ticket)}</span>`)}
       <div class="ready"><span class="label">Your table is ready</span><span class="big">${esc(t.name).toUpperCase()}</span><div class="count"><b>${mmss(liveLeft(t[me.side].checkinLeft))}</b><span>left to check in</span></div></div>
       ${floorHTML(st, 'you')}
-      ${opp ? `<div class="versus"><div class="p"><span class="chalk">${esc(me.name)}</span><small>rating ${me.rating}</small><small>${me.side === 'champ' ? 'holds the table' : 'challenger'}</small></div><span class="x">VS</span><div class="p r"><span class="chalk">${esc(opp.name)}</span><small>rating ${opp.rating}</small><small>${oppSide === 'champ' ? 'holds the table' : 'challenger'}</small>${oppSide === 'champ' && t.streak ? tally(t.streak, st.rules.maxWins) : ''}</div></div>` : ''}
+      ${opp ? `<div class="versus"><div class="p"><span class="chalk">${esc(me.name)}</span><small>rating ${rtg(me)}</small>${odds(t, me.side) ? `<small>${odds(t, me.side)}</small>` : ''}<small>${me.side === 'champ' ? 'holds the table' : 'challenger'}</small></div><span class="x">VS</span><div class="p r"><span class="chalk">${esc(opp.name)}</span><small>rating ${rtg(opp)}</small>${odds(t, oppSide) ? `<small>${odds(t, oppSide)}</small>` : ''}<small>${oppSide === 'champ' ? 'holds the table' : 'challenger'}</small>${oppSide === 'champ' && t.streak ? tally(t.streak, st.rules.maxWins) : ''}</div></div>` : ''}
       <p class="lede" style="font-size:14px">Winner stays on.${opp && oppSide === 'champ' ? ' Beat ' + esc(opp.name) + ' to take over ' + esc(t.name) + '.' : ''} If you don't check in, the next name on the board is called.</p>
       <div class="push"><button class="cta" data-act="checkin">I'm at the table</button><button class="quiet" data-act="leave">I can't make it: give up my spot</button></div>`;
   },
@@ -3348,7 +3353,7 @@ const PHONE = {
         ${r.rated ? `<div class="delta"><b class="${r.delta < 0 ? 'down' : ''}">${r.delta >= 0 ? '+' : ''}${r.delta}</b><span>rating ${before} → ${r.rating}</span></div>` : '<div class="delta"><span>Unrated game</span></div>'}</div>
       ${won && r.stayOn ? `<div class="hold"><div class="hd"><b>You hold ${esc(r.table)}</b>${tally(r.streak, st.rules.maxWins)}</div><span class="dim" style="font-size:14px">Winner stays on. ${next ? `Next on the board: <span class="chalk" style="font-size:20px;color:var(--chalk)">${esc(next.name)}</span>, ${next.present ? 'ready to play.' : 'checking in now.'}` : 'Waiting for the next name on the board.'}</span></div>` : ''}
       ${r.retired ? `<div class="hold"><div class="hd"><b>${st.rules.maxWins} in a row</b>${tally(st.rules.maxWins, st.rules.maxWins)}</div><span class="dim" style="font-size:14px">House rule: the table goes to the next players now. Nice run.</span></div>` : ''}
-      ${st.my ? `<p class="lede" style="font-size:15px">You're <b style="color:var(--chalk)">#${st.my.rank}</b> of ${st.my.of} on the leaderboard, rating <b style="color:var(--chalk)">${st.my.rating}</b>.</p>` : ''}
+      ${st.my ? `<p class="lede" style="font-size:15px">You're <b style="color:var(--chalk)">#${st.my.rank}</b> of ${st.my.of} on the leaderboard, rating <b style="color:var(--chalk)">${rtg(st.my)}</b>.</p>` : ''}
       <section aria-label="Leaderboard" style="display:flex;flex-direction:column;gap:4px"><span class="label">Tonight's ratings</span>${lbHTML(st, me.pid, 4)}</section>
       <div class="push">${won && r.stayOn ? `<button class="cta" data-act="ack" data-g="${esc(r.gameId)}">${next ? 'Play ' + esc(next.name) + ' next' : 'Keep the table'}</button><button class="quiet" data-act="stopplay">Stop playing</button>` : `<button class="cta" data-act="rejoin">Put my name back on the board</button><button class="quiet" data-act="done">I'm done for tonight</button>`}</div>`;
   },
@@ -3407,14 +3412,14 @@ function renderTV(el, st, key) {
   fitTV(el);
   const t = cameraTable(st) || refTable(st), g = t.game && t.game.mode === 'camera' ? t.game : null;
   const feed = st.feed.slice(0, 5), top = st.leaderboard.slice(0, 6);
-  const sig = JSON.stringify([t.id, t.frameAt, t.gameType, t.status, t.streak, !g && t.game && t.game.minutes, t.champ && [t.champ.name, t.champ.rating], t.challenger && [t.challenger.name, t.challenger.present], g && [g.id, g.shots.length, g.status, g.turn, g.review && [g.review.staff, g.review.votes], g.shots[g.shots.length - 1]], st.queue.map(q => q.ticket + q.status + (q.eta && q.eta.min)), top.map(p => p.name + p.rating), st.leaderboard.map(p => p.badges), st.recent.slice(0, 3).map(r => r.at), feed.map(f => f.at + f.text), S.qr ? 1 : 0, st.me && st.me.ticket]);
+  const sig = JSON.stringify([t.id, t.frameAt, t.gameType, t.status, t.streak, !g && t.game && t.game.minutes, t.champ && [t.champ.name, rtg(t.champ)], t.winProb, t.challenger && [t.challenger.name, t.challenger.present], g && [g.id, g.shots.length, g.status, g.turn, g.review && [g.review.staff, g.review.votes], g.shots[g.shots.length - 1]], st.queue.map(q => q.ticket + q.status + (q.eta && q.eta.min)), top.map(p => p.name + rtg(p)), st.leaderboard.map(p => p.badges), st.recent.slice(0, 3).map(r => r.at), feed.map(f => f.at + f.text), S.qr ? 1 : 0, st.me && st.me.ticket]);
   if (S.sigs.get(el) === sig) return;
   S.sigs.set(el, sig);
   let board = '', banner = '', idle = '';
   if (g) {
     const pl = (side, right) => {
       const grp = g.groups[side], potted = groupBalls(grp).filter(b => !g.onTable.includes(b));
-      const meta = [t[side].rating, grp || 'open table', side === 'champ' && t.streak ? t.streak + ' win' + (t.streak > 1 ? 's' : '') : ''].filter(Boolean).join(' · ');
+      const meta = [rtg(t[side]), odds(t, side), grp || 'open table', side === 'champ' && t.streak ? t.streak + ' win' + (t.streak > 1 ? 's' : '') : ''].filter(Boolean).join(' · ');
       const name = `<span class="chalk">${right ? `<small>${esc(meta)}</small> ` : ''}${esc(t[side].name)}${right ? '' : ` <small>${esc(meta)}</small>`}</span>`;
       return `<div class="p${right ? ' r' : ''}${g.turn === side ? ' turn' : ''}">${name}<div class="tray">${potted.length ? potted.map(ballChip).join('') : '<span class="open">—</span>'}</div></div>`;
     };
@@ -3426,7 +3431,7 @@ function renderTV(el, st, key) {
     const ch = t.champ, nx = t.challenger;
     const seat = (s, right) => {
       if (!s) return `<div class="p${right ? ' r' : ''}"><span class="chalk dim">Open seat</span></div>`;
-      const meta = esc([s.rating, right && t.streak ? t.streak + ' win' + (t.streak > 1 ? 's' : '') : ''].filter(Boolean).join(' · '));
+      const meta = esc([rtg(s), odds(t, right ? 'champ' : 'challenger'), right && t.streak ? t.streak + ' win' + (t.streak > 1 ? 's' : '') : ''].filter(Boolean).join(' · '));
       return `<div class="p${right ? ' r' : ''}"><span class="chalk">${right ? `<small>${meta}</small> ` : ''}${esc(s.name)}${right ? '' : ` <small>${meta}</small>`}</span></div>`;
     };
     if (ch) board = `<div class="score">${seat(nx)}<div class="mid">VS</div>${seat(ch, true)}</div>`;
@@ -3442,7 +3447,7 @@ function renderTV(el, st, key) {
       <div class="aside">
         ${boardHTML(st, { gameType: t.gameType, title: 'On the board · ' + t.gameType, eta: true, max: 4 })}
         ${last && last.score != null ? tvShotHTML(last) : tvResultsHTML(st)}
-        <section aria-label="Tonight's ratings" class="ratings"><span class="label">Tonight's ratings</span><div class="rt">${top.map((p, i) => `<div><span class="rk">${i + 1}</span><span class="nm">${esc(p.name)}</span><span class="pts">${p.rating}</span></div>`).join('')}</div>${honours.length ? `<p class="honours">${honours.join('')}</p>` : ''}</section>
+        <section aria-label="Tonight's ratings" class="ratings"><span class="label">Tonight's ratings</span><div class="rt">${top.map((p, i) => `<div><span class="rk">${i + 1}</span><span class="nm">${esc(p.name)}</span><span class="pts">${rtg(p)}</span></div>`).join('')}</div>${honours.length ? `<p class="honours">${honours.join('')}</p>` : ''}</section>
         <div class="qrline"><span class="qrbox">${S.qr ? `<img src="${S.qr}" alt="QR code to join the queue">` : ''}</span><span class="sign">Scan to put your name on the board</span></div>
       </div></div></div>`;
   const v = mount(el, 'tv@' + key); if (v) v.show(g, g && g.status === 'review' && g.review ? g.review.ball : null);
@@ -3450,13 +3455,13 @@ function renderTV(el, st, key) {
 
 // ---------- counter tablet ----------
 function renderVenue(el, st) {
-  const sig = JSON.stringify([st.tables.map(t => [t.status, t.streak, t.champ && [t.champ.name, t.champ.rating], t.challenger && [t.challenger.name, t.challenger.present, liveLeft(t.challenger.checkinLeft)], t.game && [t.game.minutes, t.game.status, t.game.shots && t.game.shots.length]]), st.queue, st.recent.slice(0, 5).map(r => r.at), st.feed.slice(0, 10).map(f => f.at + f.text), S.qr ? 1 : 0, Math.floor(st.now / 60000)]);
+  const sig = JSON.stringify([st.tables.map(t => [t.status, t.streak, t.champ && [t.champ.name, rtg(t.champ)], t.challenger && [t.challenger.name, t.challenger.present, liveLeft(t.challenger.checkinLeft)], t.game && [t.game.minutes, t.game.status, t.game.shots && t.game.shots.length]]), st.queue, st.recent.slice(0, 5).map(r => r.at), st.feed.slice(0, 10).map(f => f.at + f.text), S.qr ? 1 : 0, Math.floor(st.now / 60000)]);
   if (S.sigs.get(el) === sig) return;
   S.sigs.set(el, sig);
   const statusText = t => ({ playing: ['play', 'In play'], review: ['alert', 'Foul review'], staff: ['alert', 'Staff decision'], confirm: ['wait', 'Confirming result'], checkin: ['wait', 'Checking in'], waiting: ['wait', 'Needs a player'], empty: ['free', 'Free'] }[t.status] || ['free', t.status]);
   const seat = (t, side) => {
     const s = t[side]; if (!s) return '<div class="seat"><span class="dim">Open seat</span></div>';
-    const right = !s.present ? 'checking in ' + mmss(liveLeft(s.checkinLeft)) : side === 'champ' && t.streak ? s.rating + ' · ' + t.streak + ' in a row' : String(s.rating);
+    const right = !s.present ? 'checking in ' + mmss(liveLeft(s.checkinLeft)) : side === 'champ' && t.streak ? rtg(s) + ' · ' + t.streak + ' in a row' : String(rtg(s));
     return `<div class="seat"><span class="chalk">${esc(s.name)}</span><small>${right}</small></div>`;
   };
   const cards = st.tables.map(t => {

@@ -193,3 +193,11 @@ The venue holds its rating system in `RuleOptions.ratings`; `tests/domain/legacy
 tests that prove the rest of the venue against the original engine. Tests: `tests/ratings` (the paper's worked example,
 properties, a bisection cross-check), `tests/domain/test_ratings_venue.py` (a game, time away, undo, win chances),
 `tests/api/test_ratings_api.py` and the rating tests in `tests/db/test_store.py` (restart, and an old database gaining its columns).
+
+Changing the app page: edit `source/src/*.js`, then rebuild into a scratch folder and copy the page over (a plain
+`node source/build.js` also rewrites the n8n workflow and its fragment, which go away in Phase 9):
+
+```bash
+node source/build.js /tmp/loopool-build && cp /tmp/loopool-build/index.html index.html && git checkout source/loopool-fragment.html
+```
+`tests/api/test_app_page.py` fails if the served page is not the one built from the current source.

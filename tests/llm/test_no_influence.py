@@ -44,13 +44,22 @@ def play(tmp_path, llm: str) -> dict[str, Any]:
         words = give_words(rt, client(FakeModel(HOSTILE)))
     assert rt.perform("start_match", {"table": "T1", "players": "Lee, Sam", "gameType": "8"}).ok
     record = one_record()
+
+    def settle() -> None:
+        # Let the words for a shot arrive before the next shot is played. Without this the model's answer races the next shot
+        # (a commentary line is only put on the ticker while its shot is still the latest), and a test about whether the
+        # model changed anything must not depend on who wins that race.
+        if words:
+            assert words.drain(10)
+
     apply_shot_record(rt, "T1", record, CAL)  # Lee pots the 1 on the break
+    settle()
     rt.perform("shot", {"table": "T1", "event": '{"potted": [], "firstContact": 2}'})  # Lee misses
     apply_shot_record(rt, "T1", record, CAL)  # a camera shot again (the same measured record)
+    settle()
     rt.perform("shot", {"table": "T1", "event": '{"potted": [], "cueBallPotted": true, "firstContact": 9}'})
     apply_shot_record(rt, "T2", record, CAL)  # a practice shot on a table with no game
-    if words:
-        assert words.drain(10)
+    settle()
     venue = rt.store.read()
     return {
         "venue": strip_words(venue.to_dict()),
