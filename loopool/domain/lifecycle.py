@@ -12,6 +12,9 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from ..queue import eta as queue_eta
+from ..queue.base import QueueStrategy, Seated, Waiter
+from ..queue.strategies import from_settings
 from ..ratings.system import GameFacts
 from .rules import engine as rules
 from .rules.types import Finished, Log, Notify, js_round, other_side
@@ -29,7 +32,6 @@ from .state import (
 MIN = 60_000
 MAX_WINS = 3  # winner stays on, but at most this many games in a row if someone is waiting
 CHECKIN_SEC = 180
-AVG_GAME_MIN = {"8-ball": 14, "9-ball": 11, "10-ball": 12}
 LINK_ACTIONS = ("checkin", "vote", "confirm", "leave")
 
 
@@ -38,8 +40,18 @@ def is_refereed(t: TableState) -> bool:
     return t.ref or t.camera_on
 
 
+def queue_strategy(s: VenueState) -> QueueStrategy:
+    """Who plays whom, as the venue has chosen (a setting kept with the venue)."""
+    return from_settings(s.settings)
+
+
 def eligible(q: Ticket, t: TableState) -> bool:
     return q.status == "waiting" and q.game_type == t.game_type and (not q.ref_only or t.ref)
+
+
+def rating_of(s: VenueState, pid: str) -> float:
+    p = s.players.get(pid)
+    return p.rating if p else s.ratings.start_fields()["rating"]
 
 
 def seat_from_ticket(q: Ticket, now: int) -> Seat:
@@ -179,8 +191,10 @@ def finish_game(
 ) -> None:
     g = t.game
     assert g is not None
+    strategy = queue_strategy(s)
     lose_side = other_side(win_side)  # type: ignore[arg-type]
     win, lose = getattr(t, win_side), getattr(t, lose_side)
+    queue_eta.record_duration(s.durations, g.game_type, g.started_at, now)  # how long games really take
     delta = loss_delta = 0
     if t.game_rated and win.pid in s.players and lose.pid in s.players:
         delta, loss_delta = s.ratings.rate_game(
@@ -203,7 +217,7 @@ def finish_game(
         },
     )
     del s.history[HISTORY_KEEP:]
-    t.streak = t.streak + 1 if win_side == "champ" else 1
+    t.streak = (t.streak + 1 if win_side == "champ" else 1) if strategy.keeps_winner else 0
     log_feed(
         s,
         now,
@@ -240,13 +254,25 @@ def finish_game(
             "rating": s.ratings.display(s.players[win.pid]) if win.pid in s.players else None,
             "table": t.name,
             "streak": t.streak,
-            "stayOn": True,
+            "stayOn": strategy.keeps_winner,
         }
+        after = (
+            "Winner stays on, so the table is yours for the next game."
+            if strategy.keeps_winner
+            else "Good game! Put your name back on the board to play again."
+        )
         text_ticket(
             s, now, wq.ticket,
-            f"You beat {lose.name} on {t.name}" + (f" (+{delta} rating, now {wq.result['rating']})" if t.game_rated else "") + ". Winner stays on, so the table is yours for the next game.",
+            f"You beat {lose.name} on {t.name}" + (f" (+{delta} rating, now {wq.result['rating']})" if t.game_rated else "") + f". {after}",
             notes, f"You won on {t.name}",
         )  # fmt: skip
+        if not strategy.keeps_winner:
+            wq.status = "done"
+    t.last_game = {"id": g.id, "winner": win.name, "loser": lose.name, "at": now}
+    t.game = None
+    if not strategy.keeps_winner:  # nobody keeps the table: the next players are called from the queue
+        t.champ = t.challenger = None
+        return
     t.champ = Seat(
         pid=win.pid,
         name=win.name,
@@ -257,15 +283,13 @@ def finish_game(
         called_at=win.called_at,
     )
     t.challenger = None
-    t.last_game = {"id": g.id, "winner": win.name, "loser": lose.name, "at": now}
-    t.game = None
     waiting = any(eligible(q, t) for q in s.queue)
-    if t.streak >= MAX_WINS and waiting:
+    if strategy.max_wins and t.streak >= strategy.max_wins and waiting:
         log_feed(
             s,
             now,
             "table",
-            f"{win.name} won {t.streak} in a row and hands over {t.name} (house rule: max {MAX_WINS})",
+            f"{win.name} won {t.streak} in a row and hands over {t.name} (house rule: max {strategy.max_wins})",
         )
         if wq:
             wq.status = "done"
@@ -286,6 +310,7 @@ def finish_game(
 def settle(s: VenueState, now: int, notes: list[dict[str, Any]]) -> None:
     """Move every table along: expire a missed check-in, promote the challenger, call the next names from the queue
     and start the game when both players are there. Repeats until nothing changes."""
+    strategy = queue_strategy(s)
     changed, guard = True, 0
     while changed and guard < 30:
         guard += 1
@@ -317,17 +342,26 @@ def settle(s: VenueState, now: int, notes: list[dict[str, Any]]) -> None:
                 t.champ, t.challenger, t.streak = t.challenger, None, 0
                 changed = True
             called: list[tuple[Ticket, str]] = []
-            for side in ("champ", "challenger"):
-                if getattr(t, side):
-                    continue
-                q = next((x for x in s.queue if eligible(x, t)), None)
-                if q is None:
-                    break
-                q.status, q.table, q.called_at, q.seat = "called", t.id, now, side
-                setattr(t, side, seat_from_ticket(q, now))
-                log_feed(s, now, "queue", f"{q.name} was called to {t.name}")
-                called.append((q, side))
-                changed = True
+            empty = [side for side in ("champ", "challenger") if not getattr(t, side)]
+            if empty:
+                waiting = [x for x in s.queue if eligible(x, t)]
+                other = (
+                    getattr(t, "challenger" if empty[0] == "champ" else "champ") if len(empty) == 1 else None
+                )
+                picks = strategy.choose(
+                    [Waiter(x.ticket, x.joined_at, rating_of(s, x.pid)) for x in waiting],
+                    len(empty),
+                    Seated(rating_of(s, other.pid)) if other else None,
+                    now,
+                )
+                for side, ticket in zip(empty, picks, strict=False):
+                    q = s.find_ticket(ticket)
+                    assert q is not None
+                    q.status, q.table, q.called_at, q.seat = "called", t.id, now, side
+                    setattr(t, side, seat_from_ticket(q, now))
+                    log_feed(s, now, "queue", f"{q.name} was called to {t.name}")
+                    called.append((q, side))
+                    changed = True
             for q, side in called:  # after both seats are filled, so the message can name the opponent
                 opp = t.challenger if side == "champ" else t.champ
                 text_ticket(
@@ -343,14 +377,25 @@ def settle(s: VenueState, now: int, notes: list[dict[str, Any]]) -> None:
 
 
 def etas(s: VenueState, now: int) -> dict[str, dict[str, Any] | None]:
-    """When each waiting player can expect a table: the earliest one free for their game type, plus an average game."""
-    free: dict[str, int] = {}
+    """When each waiting player can expect a table: the earliest one free for their game type, plus an average game.
+
+    Game lengths are the measured averages (`queue/eta.py`). Where the winner stays, each waiting player takes one game
+    of a table (the winner is already there); where both leave, two waiting players share each game. The order is the
+    order they joined, which is exactly right for winner stays on and round robin and an estimate for skill matching
+    (which may call a later joiner first, but never one that has waited past the limit)."""
+    strategy = queue_strategy(s)
+    per_game = 1 if strategy.keeps_winner else 2
+    avg = {t.id: queue_eta.average_minutes(s.durations, t.game_type) * MIN for t in s.tables}
+    free: dict[str, float] = {}
+    open_seats: dict[str, int] = {}
     for t in s.tables:
-        avg = AVG_GAME_MIN[t.game_type] * MIN
         if t.game:
-            free[t.id] = max(now + 2 * MIN, t.game.started_at + avg)
-        else:
-            free[t.id] = now + 2 * MIN if t.champ and t.challenger else now
+            free[t.id], open_seats[t.id] = max(now + 2 * MIN, t.game.started_at + avg[t.id]), per_game
+        elif t.champ and t.challenger:
+            free[t.id], open_seats[t.id] = now + 2 * MIN, per_game
+        else:  # a table with nobody, or with one player waiting for an opponent
+            lone = bool(t.champ or t.challenger)
+            free[t.id], open_seats[t.id] = now, (1 if lone and per_game == 2 else per_game)
     out: dict[str, dict[str, Any] | None] = {}
     for q in (x for x in s.queue if x.status == "waiting"):
         cands = [t for t in s.tables if t.game_type == q.game_type and (not q.ref_only or t.ref)]
@@ -362,7 +407,12 @@ def etas(s: VenueState, now: int) -> dict[str, dict[str, Any] | None]:
             if free[t.id] < free[best.id]:
                 best = t
         out[q.ticket] = {"min": max(0, js_round((free[best.id] - now) / MIN)), "table": best.name}
-        free[best.id] += AVG_GAME_MIN[best.game_type] * MIN
+        open_seats[best.id] -= 1
+        if (
+            open_seats[best.id] <= 0
+        ):  # the game that table was waiting to start has its players: the next one follows
+            free[best.id] += avg[best.id]
+            open_seats[best.id] = per_game
     return out
 
 

@@ -474,7 +474,7 @@ Original scope:
 - **The commentator and tips are not graded for quality**; they are as good as the facts and the model. Tips do not know about spin or speed the camera could not measure, by construction, but the model may still say something bland.
 - **Words are kept on the shot's database row but not shown again after the game ends** (the UI shows the live game's shots).
 - **The bar-profile reader (`/pool-lookup`) is not ported**: it is decision 5's "optional, Phase 9" item.
-- The house-rules text has one hook for Phase 8: `ask.queue_rules()` must describe the venue's chosen queue strategy once there is more than winner-stays-on.
+- (Resolved in Phase 8: the house rules now take the queue rule from the venue's own setting.)
 
 Original scope:
 - `llm/openrouter.py` (httpx, timeout, never raises into the pipeline): 1-2 short coaching tips from the ShotRecord numbers, async and cached on the shot. Same module for the **commentator** line and **Ask the referee** (house rules generated from config + live board brief), if you say yes (decision 5). Failure → the system behaves exactly as before, no tip.
@@ -515,7 +515,35 @@ Original scope:
 - Undo of a finished game must restore rating, RD and volatility.
 - Visible change: new players start at 1500/350 instead of 1200. The leaderboard/`me` shows a "provisional" marker and win probability (needs a small UI addition).
 
-### Phase 8: queue
+### Phase 8: queue — DONE (backend; the UI part waits for your OK)
+
+**What was built:**
+- **`loopool/queue/` (pure, no venue or database in it):** `base.py` (a `Waiter` is a ticket, when it joined and a rating; a strategy answers "whom do I call for these open seats?"), `winner_stays.py`, `round_robin.py`, `skill_matched.py`, `strategies.py` (the three by name, the venue setting and its validation) and `eta.py` (measured game lengths).
+- **The three strategies.** *Winner stays on*: the old rule, names in the order they joined, the winner keeps the table up to 3 games in a row while anybody waits. *Round robin*: the next two names in the order they joined play, and both leave when the game ends. *Skill matched* (the default): when a table needs two players, the waiting pair with the closest ratings is called (ties to whoever joined first); when one seat is open, the waiting player closest in rating to the one already there; **nobody waits past the limit** (15 minutes by default): once the longest waiter has waited that long they are called next, with the closest-rated opponent available. Both players leave when the game ends.
+- **In the venue:** the choice is a venue setting kept in the database (`settings`, separate from the bar's profile, so saving the profile can never reset it), changed with a new staff/bar action `queue_save` (`strategy`, `maxWaitMin`; guarded by the PIN like the other bar actions). `settle` asks the strategy; `finish_game` lets the winner stay only if the strategy says so (otherwise the winner's ticket finishes like the loser's, with "Put your name back on the board to play again").
+- **Waiting times from measured games.** Every finished game's length is kept (the last 20 of each type; games under 2 minutes or over 2 hours are not real games) and the average used is the measured one, shrunk towards the old guess of 14, 11 and 12 minutes (the guess counts as 3 games), so a new venue starts on the guess and learns. Where the winner stays each waiting player takes one game of a table; where both leave, two waiting players share each game. Undo of a finished game takes its length back out.
+- **Public state** (extra keys, ignored by the old UI): `queueRules` (the strategy, its label and one-line description, the wait limit, the words the AI referee is given, and the choices for a bar-app selector) and `nextUp` on each table in play (who the queue would call for it next; nobody is named for two tables). The AI referee's house rules now describe the strategy the venue really runs.
+
+**Result:**
+- **Winner stays on is unchanged:** the 224-request golden test against the ORIGINAL engine passes with the venue set to winner stays on, waiting times included, so nothing of the old queue was lost.
+- **Skill matching does what it says:** over 2,000 random queues of 8 waiting players the pair it calls is on average 15 rating points apart, against 280 for taking the first two names. The wait limit is checked as a property over random queues (whoever has waited past it is always in the next call), and at the boundary (14:59 against 15:00).
+- **The cases in the plan** are tested on the venue: spread ratings, the wait limit, an odd player out, camera-only players only at the camera table, game types kept apart, a missed check-in (the seat is re-filled with the closest-rated waiting player), and all three strategies on the same fixtures. I checked the tests bite: ignoring the cap, the seated player's rating, the tie rule, the shrinking, the 20-game memory, the strategy in `finish_game`, the pair sharing in waiting times and the undo of lengths each made a test fail.
+- Tests: 77 new ones (750 in all): `tests/queue` (strategies, the maths, the venue flows), plus additions in `tests/db`, `tests/api` and `tests/llm`.
+
+**Decisions made while building (all reversible):**
+- **Skill matched does not keep winners**, as the plan reads ("each round pair waiting players"). Every game is a fresh match-up; winners put their name back on the board.
+- **A lone waiting player is called at once** (so the table is not left idle) and waits there; the next player to arrive fills the other seat, matched to them if only one is waiting, or the closest-rated if several are.
+- **The wait is counted from joining** and the cap applies among the players who can use that table.
+- **A venue that already exists (an older database) opens as skill matched**, the new default.
+- **Positions in the queue stay first-come** ("#2 in line") and the waiting time follows that order; with skill matching it is an estimate, because a later joiner can be called first (never one that has waited past the limit).
+
+**Known limits (not hidden):**
+- **The app still describes winner stays on and has no setting for it yet.** With the default now skill matched, four texts are wrong until a small UI change: the rules list on the join screen ("Winner stays on, 3 wins max while people wait"), the called screen ("Winner stays on. Beat X to take over..."), the label "YOU HOLD THE TABLE" for the first-called player, and the staff tablet's "holds the table". There is also no control in the bar app to choose the strategy; until then it is set with `queue_save` over the API (see DEVELOPMENT.md). I have not changed the UI without your OK.
+- **Ratings are matched as they are, provisional or not**: two new players at 1500 are a "close" pair.
+- **The winner-stays limit of 3 is fixed** (it was before); only the skill-matching limit is a setting.
+- **Players added by staff** (`start_match`) are seated directly, whatever the strategy; the strategy takes over when that game ends.
+
+Original scope:
 - `QueueStrategy` interface with `WinnerStays` (today's behaviour, 3-win cap), `RoundRobin` (FIFO pairs), `SkillMatched` (default): each round pair waiting players with the closest ratings, with a **max-wait cap** (default 15 min, configurable) after which the longest-waiting player is paired regardless. Venue setting stored in DB. ETA uses measured average game length per game type from history, not the fixed 14/11/12.
 - Show estimated wait and the next match (a small UI addition: a setting in the bar app and a line on the board).
 - **Tests:** pairing with spread ratings, the wait cap, odd player out, `refOnly` constraints, no-show (180 s) handling, ETA maths, all three strategies via the same fixtures.

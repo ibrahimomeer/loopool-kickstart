@@ -13,6 +13,7 @@ import copy
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
+from ..queue.strategies import default_settings
 from ..ratings.system import Glicko2System, RatingSystem
 from .rules.types import Game
 
@@ -112,6 +113,12 @@ class VenueState:
     finished: int = 0
     undo: dict[str, list[dict[str, Any]]] = field(default_factory=dict)  # table id -> snapshots, newest last
     base: str = ""  # the public URL, for the links in messages
+    settings: dict[str, Any] = field(
+        default_factory=default_settings
+    )  # the venue's choices (the queue strategy)
+    durations: dict[str, list[float]] = field(
+        default_factory=dict
+    )  # minutes the last games of each type took
 
     def __post_init__(self) -> None:
         # Not data (never saved, never in a snapshot's dict): how ratings work. `handle` sets it from the options.

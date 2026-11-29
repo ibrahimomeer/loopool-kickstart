@@ -201,3 +201,25 @@ Changing the app page: edit `source/src/*.js`, then rebuild into a scratch folde
 node source/build.js /tmp/loopool-build && cp /tmp/loopool-build/index.html index.html && git checkout source/loopool-fragment.html
 ```
 `tests/api/test_app_page.py` fails if the served page is not the one built from the current source.
+
+## The queue (Phase 8)
+
+Who plays whom is a venue setting: `skill_matched` (the default; closest ratings first, nobody waits past the limit),
+`winner_stays` (the winner keeps the table, 3 in a row at most while anybody waits) or `round_robin` (next two names in order,
+both leave after each game). Change it as staff (with `X-Staff-Pin` when `STAFF_PIN` is set):
+
+```bash
+curl -G localhost:8000/pool --data-urlencode action=queue_save --data-urlencode strategy=skill_matched \
+     --data-urlencode maxWaitMin=15 -H "X-Staff-Pin: ..."
+curl localhost:8000/api/state | python -m json.tool | grep -A12 queueRules      # what is set, and the choices
+```
+`maxWaitMin` (1 to 120) is the skill-matching limit and is remembered while another strategy is chosen. The state also carries
+`nextUp` for each table in play (who is called next) and each ticket's `eta` is worked out from how long games here really take.
+
+```
+loopool/queue/base.py            Waiter, Seated and the QueueStrategy interface
+loopool/queue/winner_stays.py    round_robin.py    skill_matched.py     the three strategies (pure functions of the waiting list)
+loopool/queue/strategies.py      the settings, the registry and the validation        loopool/queue/eta.py   measured game lengths
+```
+`domain/lifecycle.py` asks the strategy in `settle` and `finish_game`. Tests: `tests/queue` (`test_strategies.py` the pure choices
+and properties, `test_eta.py`, `test_venue_queue.py` the flows on a venue), and the golden test, which runs with winner stays on.

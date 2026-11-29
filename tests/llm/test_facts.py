@@ -179,3 +179,29 @@ def test_a_cue_ball_that_started_touching_is_not_given_a_negative_distance(recor
 def test_with_no_camera_table_the_rules_say_so():
     r = ask.house_rules(RuleOptions(), [])
     assert "No table has a camera referee" in r and "no games are rated" in r
+
+
+def test_the_referee_is_told_the_queue_rule_the_venue_actually_runs():
+    from loopool.queue.skill_matched import SkillMatched
+    from loopool.queue.winner_stays import WinnerStays
+
+    assert "matched by skill" in ask.house_rules(RuleOptions(), ["Table 1"], SkillMatched(20).describe())
+    assert "20 minutes" in ask.house_rules(RuleOptions(), ["Table 1"], SkillMatched(20).describe())
+    rules = ask.house_rules(RuleOptions(), ["Table 1"], WinnerStays(4).describe())
+    assert "at most 4 games in a row" in rules and "matched by skill" not in rules
+    assert "3 minutes to check in" in rules  # the check-in rule stays whatever the strategy
+
+
+def test_the_prompt_is_built_from_the_states_queue_rules_and_not_from_a_constant(tmp_path):
+    from ..llm.helpers import FakeModel, client
+
+    rt = runtime(tmp_path)
+    model = FakeModel("ok")
+    rt.perform("queue_save", {"strategy": "round_robin"})
+    ask.answer(client(model), "how does the queue work?", rt.state(), rt.options)
+    system = model.systems()[0]
+    assert (
+        "in the order they joined" in system
+        and "matched by skill" not in system
+        and "Winner stays on" not in system
+    )

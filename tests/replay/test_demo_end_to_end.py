@@ -148,9 +148,10 @@ def test_the_result_flows_into_ratings_history_and_the_leaderboard_when_staff_en
     assert (
         board["Lee"]["shots"] == 9 and board["Sam"]["shots"] == 2 and board["Lee"]["avgShot"] is not None
     )  # shot stats from the scores
-    assert (
-        "game" not in done["tables"][0] and done["tables"][0]["champ"]["name"] == "Lee"
-    )  # the winner stays on
+    t1 = done["tables"][0]
+    # the venue runs skill matched (the default): the game is over and both players leave the table (winner stays on is
+    # the other choice, tested in tests/queue)
+    assert "game" not in t1 and t1["champ"] is None and t1["challenger"] is None and t1["status"] == "empty"
 
 
 def test_the_venue_is_all_there_after_a_restart(played):

@@ -38,7 +38,7 @@ from .models import (
 )
 
 LISTS = ("history", "feed", "outbox")
-META_KEYS = ("seq", "event_seq", "finished", "venue", "events", "directory", "base")
+META_KEYS = ("seq", "event_seq", "finished", "venue", "events", "directory", "base", "settings", "durations")
 TABLE_FIELDS = [f.name for f in fields(TableState) if f.name != "camera_on"]
 TICKET_FIELDS = [f.name for f in fields(Ticket)]
 

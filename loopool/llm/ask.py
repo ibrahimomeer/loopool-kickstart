@@ -19,6 +19,7 @@ from typing import Any
 
 from ..domain.lifecycle import CHECKIN_SEC, MAX_WINS
 from ..domain.rules.types import DEFAULT_OPTIONS, RuleOptions
+from ..queue.winner_stays import WinnerStays
 from .openrouter import OpenRouterClient
 from .text import tidy
 
@@ -39,20 +40,24 @@ LIVE BOARD
 
 
 # ------------------------------------------------------------------ the house rules, from what the code does
-def queue_rules() -> str:
-    """How the queue works. Phase 8 replaces this with the venue's chosen strategy."""
+def queue_rules(rule: str | None = None) -> str:
+    """How the queue works: the venue's chosen strategy (`rule`, from the state's queueRules) and the check-in time."""
     return (
-        f"- Winner stays on. A table holder can win at most {MAX_WINS} games in a row while people are waiting, "
-        "then the table goes to the next players.\n"
-        f"- When you are called, you have {round(CHECKIN_SEC / 60)} minutes to check in at the table (on your phone or from the email), "
+        (rule or WinnerStays(MAX_WINS).describe())
+        + "\n"
+        + f"- When you are called, you have {round(CHECKIN_SEC / 60)} minutes to check in at the table (on your phone or from the email), "
         "or the next name on the board is called."
     )
 
 
-def house_rules(options: RuleOptions = DEFAULT_OPTIONS, camera_tables: list[str] | None = None) -> str:
+def house_rules(
+    options: RuleOptions = DEFAULT_OPTIONS,
+    camera_tables: list[str] | None = None,
+    queue_rule: str | None = None,
+) -> str:
     sure = round(options.review_below * 100)
     lines = [
-        queue_rules(),
+        queue_rules(queue_rule),
         _camera_rule(camera_tables or []),
         options.ratings.describe(),
         f"- The camera referee measures every shot. It calls a foul on its own when it is at least {sure}% sure. "
@@ -254,7 +259,8 @@ def answer(
     """The referee's answer, or None if the model is unavailable (the caller tells the player to ask at the counter)."""
     q = clean_question(question) or "Hi"
     cams = [t["name"] for t in state.get("tables", []) if t.get("ref")]
-    system = SYSTEM.format(rules=house_rules(options, cams), brief=brief(state))
+    rule = (state.get("queueRules") or {}).get("rules")
+    system = SYSTEM.format(rules=house_rules(options, cams, rule), brief=brief(state))
     return tidy(client.complete(system, q, max_tokens=300, temperature=0.3), ANSWER_CHARS)
 
 

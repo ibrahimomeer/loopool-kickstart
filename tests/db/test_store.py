@@ -181,3 +181,32 @@ def test_adding_missing_columns_is_idempotent_and_touches_nothing_else(tmp_path)
 
     store = Store(f"sqlite:///{tmp_path}/v.db")
     assert add_missing_columns(store.engine) == []
+
+
+# ------------------------------------------------------------------ the queue setting and measured games (Phase 8)
+def test_the_queue_setting_and_the_game_lengths_survive_a_restart(tmp_path):
+    url = f"sqlite:///{tmp_path}/venue.db"
+    store = Store(url)
+    with store.transaction() as v:
+        handle(v, "queue_save", {"strategy": "round_robin", "maxWaitMin": "25"}, NOW)
+        handle(v, "start_match", {"table": "T1", "players": "Lee, Sam"}, NOW + 1000)
+        handle(v, "end_match", {"table": "T1", "winner": "Lee"}, NOW + 1000 + 17 * 60_000)
+    store.engine.dispose()
+    again = Store(url).read()
+    assert again.settings == {"queue": {"strategy": "round_robin", "maxWaitMin": 25}}
+    assert again.durations == {"8-ball": [17.0]}
+
+
+def test_a_new_database_and_an_older_one_without_the_setting_both_start_skill_matched(tmp_path):
+    assert Store("sqlite://").read().settings == {"queue": {"strategy": "skill_matched", "maxWaitMin": 15}}
+    url = f"sqlite:///{tmp_path}/old.db"
+    store = Store(url)
+    store.engine.dispose()
+    import sqlite3
+
+    db = sqlite3.connect(tmp_path / "old.db")
+    db.execute("DELETE FROM meta WHERE key IN ('settings', 'durations')")  # a database from before Phase 8
+    db.commit()
+    db.close()
+    old = Store(url).read()
+    assert old.settings["queue"]["strategy"] == "skill_matched" and old.durations == {}

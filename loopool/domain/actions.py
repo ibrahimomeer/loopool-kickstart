@@ -16,6 +16,7 @@ import secrets
 from dataclasses import dataclass, field
 from typing import Any
 
+from ..queue import strategies as queue_settings
 from . import lifecycle as life
 from .public_state import public_state
 from .rules import engine as rules
@@ -39,7 +40,7 @@ STAFF_ACTIONS = (
     "undo",
     "reset_table",
 )
-BAR_ACTIONS = ("venue_save", "venue_open", "venue_delete", "event_save", "event_remove")
+BAR_ACTIONS = ("venue_save", "venue_open", "venue_delete", "event_save", "event_remove", "queue_save")
 EMAIL = re.compile(r"^[^\s@]+@[^\s@]+\.[^\s@]+$")
 HASH = re.compile(r"^[a-f0-9]{16,64}$")
 
@@ -127,6 +128,7 @@ def push_undo(s: VenueState, t: TableState) -> None:
                 "history": s.history,
                 "queue": [q.__dict__ for q in s.queue],
                 "finished": s.finished,
+                "durations": s.durations,
             }
         )
     )
@@ -155,17 +157,19 @@ def do_undo(s: VenueState, t: TableState, now: int) -> bool:
             "queue": snap["queue"],
             "history": snap["history"],
             "finished": snap["finished"],
+            "durations": snap.get("durations", {}),
         }
     )
     old = t
     new_table = restored.tables[0]
     new_table.camera_on = old.camera_on  # a runtime fact about the camera, not part of the game
     s.tables[s.tables.index(old)] = new_table
-    s.players, s.history, s.queue, s.finished = (
+    s.players, s.history, s.queue, s.finished, s.durations = (
         restored.players,
         restored.history,
         restored.queue,
         restored.finished,
+        restored.durations,
     )
     log_feed(s, now, "table", f"Staff undid the last change on {new_table.name}")
     return True
@@ -286,9 +290,26 @@ def _dispatch(
         if err:
             raise _Fail(err)
         return None
+    if action == "queue_save":
+        _queue_save(s, p, now)
+        return None
     if action not in STAFF_ACTIONS:
         raise _Fail(f"Unknown action: {action}")
     return _staff(s, action, p, now, notes)
+
+
+def _queue_save(s: VenueState, p: dict[str, Any], now: int) -> None:
+    """The bar app's choice of who plays whom: `strategy` (winner_stays, round_robin or skill_matched) and, for skill
+    matching, `maxWaitMin`. Seats are always filled as soon as someone can take them, so there is nothing to redo: the
+    new strategy decides the next time a table needs players or a game ends."""
+    try:
+        s.settings = {
+            **s.settings,
+            **queue_settings.validate(p.get("strategy"), p.get("maxWaitMin"), s.settings),
+        }
+    except ValueError as e:
+        raise _Fail(str(e)) from e
+    log_feed(s, now, "table", f"The queue now runs as: {life.queue_strategy(s).label}")
 
 
 def _join(s: VenueState, p: dict[str, Any], now: int, notes: list[dict[str, Any]]) -> str | None:

@@ -9,12 +9,17 @@ from __future__ import annotations
 
 from typing import Any
 
+from ..queue.base import Waiter
+from ..queue.strategies import choices, max_wait_minutes
 from .lifecycle import (
     CHECKIN_SEC,
     MAX_WINS,
     MIN,
+    eligible,
     etas,
     is_refereed,
+    queue_strategy,
+    rating_of,
     side_of,
     table_of,
     waiting_position,
@@ -43,6 +48,41 @@ def _seat_pub(s: VenueState, seat: Seat | None, t: TableState, side: str, now: i
     }
 
 
+def _queue_rules(s: VenueState) -> dict[str, Any]:
+    """Who plays whom at this venue, and the choices the bar app offers."""
+    st = queue_strategy(s)
+    return {
+        "strategy": st.name,
+        "label": st.label,
+        "about": st.about,
+        "keepsWinner": st.keeps_winner,
+        "maxWins": st.max_wins,
+        "maxWaitMin": max_wait_minutes(s.settings),
+        "rules": st.describe(),
+        "choices": choices(),
+    }
+
+
+def _next_up(s: VenueState, now: int) -> dict[str, list[str]]:
+    """For each table in play, the waiting players the queue would call for it next. Tables that will free up first
+    choose first, and nobody is named for two tables."""
+    st = queue_strategy(s)
+    out: dict[str, list[str]] = {}
+    taken: set[str] = set()
+    busy = [t for t in s.tables if t.game or (t.champ and t.challenger)]
+    for t in sorted(busy, key=lambda t: t.game.started_at if t.game else 0):
+        waiting = [q for q in s.queue if eligible(q, t) and q.ticket not in taken]
+        picks = st.choose(
+            [Waiter(q.ticket, q.joined_at, rating_of(s, q.pid)) for q in waiting],
+            1 if st.keeps_winner else 2,
+            None,
+            now,
+        )
+        taken.update(picks)
+        out[t.id] = [q.name for q in (s.find_ticket(p) for p in picks) if q]
+    return out
+
+
 def _win_prob(s: VenueState, t: TableState, now: int) -> dict[str, int] | None:
     """The chance (in whole percent, adding up to 100) that each side wins, once both seats are taken."""
     if not (t.champ and t.challenger):
@@ -55,7 +95,9 @@ def _win_prob(s: VenueState, t: TableState, now: int) -> dict[str, int] | None:
     return {"champ": champ, "challenger": 100 - champ}
 
 
-def _table_pub(s: VenueState, t: TableState, now: int) -> dict[str, Any]:
+def _table_pub(
+    s: VenueState, t: TableState, now: int, next_up: dict[str, list[str]] | None = None
+) -> dict[str, Any]:
     g = t.game
     status = "empty"
     if g:
@@ -86,6 +128,7 @@ def _table_pub(s: VenueState, t: TableState, now: int) -> dict[str, Any]:
         "practice": t.practice or None,
         "canUndo": bool(s.undo.get(t.id)),
         "winProb": _win_prob(s, t, now),
+        "nextUp": (next_up or {}).get(t.id, []),
     }
     if g:
         game = {
@@ -141,7 +184,8 @@ def public_state(
     s: VenueState, now: int, ticket: str | None = None, player: str | None = None
 ) -> dict[str, Any]:
     eta = etas(s, now)
-    tables = [_table_pub(s, t, now) for t in s.tables]
+    next_up = _next_up(s, now)
+    tables = [_table_pub(s, t, now, next_up) for t in s.tables]
     live = [q for q in s.queue if q.status in ("waiting", "called")]
     queue = []
     for q in live:
@@ -177,6 +221,7 @@ def public_state(
         "now": now,
         "venue": s.venue,
         "rules": {"maxWins": MAX_WINS, "checkinSec": CHECKIN_SEC, "startRating": s.ratings.start_rating()},
+        "queueRules": _queue_rules(s),
         "tables": tables,
         "queue": queue,
         "leaderboard": board[:10],

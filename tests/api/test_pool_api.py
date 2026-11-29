@@ -271,3 +271,18 @@ def test_a_request_that_changes_nothing_does_not_wake_the_screens(api):
     assert rt.hub.version == v
     get(client, action="join", name="Ann")
     assert rt.hub.version == v + 1
+
+
+# ------------------------------------------------------------------ the queue setting over the API (Phase 8)
+def test_the_queue_setting_needs_the_staff_pin_and_shows_in_the_state(api):
+    client, _ = api
+    r = client.get("/pool", params={"action": "queue_save", "strategy": "round_robin"}).json()
+    assert r["ok"] is False and r["code"] == 401  # not a player's action
+    assert client.get("/api/state").json()["queueRules"]["strategy"] == "skill_matched"  # and nothing changed
+    r = client.get(
+        "/pool", params={"action": "queue_save", "strategy": "round_robin", "maxWaitMin": "20"}, headers=STAFF
+    ).json()
+    assert r["ok"] and r["queueRules"]["strategy"] == "round_robin" and r["queueRules"]["maxWaitMin"] == 20
+    assert client.get("/api/state").json()["queueRules"]["label"] == "Round robin"
+    bad = client.get("/pool", params={"action": "queue_save", "strategy": "fifo"}, headers=STAFF).json()
+    assert bad["ok"] is False and "round robin" in bad["error"]

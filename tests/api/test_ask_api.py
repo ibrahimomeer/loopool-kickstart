@@ -63,7 +63,12 @@ def test_the_model_is_given_the_rules_the_board_and_the_question_and_nothing_sec
     assert c.get("/api/ask", params={"q": "when is my turn?", "ticket": ticket}).json()["ok"]
     system, user = m.systems()[0], m.users()[0]
     assert user == "when is my turn?"
-    assert "HOUSE RULES" in system and "at most 3 games in a row" in system and "LIVE BOARD" in system
+    assert (
+        "HOUSE RULES" in system
+        and "matched by skill" in system
+        and "15 minutes" in system
+        and "LIVE BOARD" in system
+    )
     assert f"The person asking is Ana (ticket {ticket}" in system
     assert "ana@example.com" not in system + user and KEY not in system + user
     assert "1234" not in system  # nor the staff PIN

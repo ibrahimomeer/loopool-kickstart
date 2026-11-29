@@ -2,7 +2,7 @@
 staff actions, undo, accounts, the bar profile and events. `fixtures/old_venue_golden.json` holds the complete public
 state the old engine answered with after every request of 14 flows (224 requests), recorded from an empty venue (the old
 engine's pretend players are not part of the new system). The Python `handle` must answer identically, with the old Elo
-supplied as the rating system (the app itself rates with Glicko-2) and without the four keys the new screens add."""
+supplied as the rating system (the app itself rates with Glicko-2) and without the six keys the new screens add, and with the queue set to winner stays on."""
 
 from __future__ import annotations
 
@@ -19,9 +19,10 @@ from loopool.domain.state import new_venue_state
 from .legacy_elo import LegacyElo
 
 # The old engine rated with Elo (tests/domain/legacy_elo.py supplies it here), and its screens did not know about the
-# provisional mark, the RD, win chances or starting rating that the rating system now adds. Those four keys are the only difference.
+# provisional mark, the RD, win chances or starting rating that the rating system adds, nor the queue rules and "next up" lists of the queue
+# strategies. Those six keys are the only difference, and the venue is set to winner stays on (the old behaviour).
 OLD_OPTIONS = replace(RuleOptions.legacy(), ratings=LegacyElo())
-NEW_KEYS = {"provisional", "rd", "winProb", "startRating"}
+NEW_KEYS = {"provisional", "rd", "winProb", "startRating", "queueRules", "nextUp"}
 
 GOLDEN = json.loads((Path(__file__).parent / "fixtures" / "old_venue_golden.json").read_text())
 NOW = GOLDEN["now"]
@@ -63,6 +64,7 @@ def first_difference(a, b, path="response"):
 @pytest.mark.parametrize("scenario", GOLDEN["scenarios"], ids=lambda s: s["name"])
 def test_the_python_venue_answers_exactly_like_the_old_engine(scenario):
     s = new_venue_state()
+    s.settings = {"queue": {"strategy": "winner_stays", "maxWaitMin": 15}}  # the old engine's queue
     for n, step in enumerate(scenario["steps"], 1):
         params = dict(step["params"])
         if "ticketOf" in params:
