@@ -12,7 +12,7 @@ from ..vision.store import TableStore
 
 
 def get_store(settings: Settings = Depends(get_settings)) -> TableStore:
-    return TableStore(settings.data_dir)
+    return TableStore(settings.data_path)
 
 
 def require_staff(
@@ -34,7 +34,7 @@ def resolve_video_path(settings: Settings, raw: str) -> Path:
     p = (p if p.is_absolute() else REPO_ROOT / p).resolve()
     roots = [
         TEST_VIDEOS_DIR.resolve(),
-        (settings.data_dir if settings.data_dir.is_absolute() else REPO_ROOT / settings.data_dir).resolve(),
+        settings.data_path.resolve(),
     ]
     if not any(p.is_relative_to(r) for r in roots):
         raise HTTPException(

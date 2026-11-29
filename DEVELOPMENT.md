@@ -118,3 +118,27 @@ Tests: `tests/domain/test_golden.py` replays 27 games recorded from the ORIGINAL
 `test_rules.py` (the new options, reviews, votes, flags, confirm, staff, undo), `test_scoring.py` (the arithmetic and the
 geometry judgements on hand-built shots) and `test_adapters.py`. `tests/replay/test_demo_shots.py` plays the demo video's
 11 shots through the engine as a whole game.
+
+## The server (Phase 5b)
+
+```bash
+.venv/bin/uvicorn loopool.main:app --port 8000      # then open http://localhost:8000/pool-app (the unchanged app)
+```
+Settings come from `.env` (see `.env.example`): `DATABASE_URL` (SQLite by default, `data/loopool.db`), `DATA_DIR`, `STAFF_PIN`,
+`PUBLIC_BASE_URL` (the address in the links in messages). A new database starts as an empty venue with four tables; Table 1
+is the camera table.
+
+To see a game played by the camera: set Table 1's calibration and source on `/calibrate`, start a match, then replay a recording:
+
+```bash
+curl "localhost:8000/pool?action=start_match&table=T1&players=Lee,%20Sam&gameType=8"
+curl -X POST localhost:8000/api/tables/T1/camera -H 'content-type: application/json' \
+     -d '{"action": "start", "detections": "test_videos/demo.detections.json.gz", "speed": 8}'     # 8x video speed; omit for flat out
+curl localhost:8000/api/tables/T1/camera            # off | running | finished | stopped | failed
+```
+(With `STAFF_PIN` set, add `-H "X-Staff-Pin: ..."`.) Leave out `detections` to detect balls in the recording live (slow).
+
+The API: `GET /pool?action=...` (the old UI's), `POST /api/pool/{action}`, `GET /api/state`, `WS /ws?ticket=&player=`, `GET /act`,
+`GET /api/tables/{id}/frame.jpg`. Tests: `tests/domain/test_golden_venue.py` replays 224 requests recorded from the ORIGINAL
+engine (`node tests/domain/fixtures/generate_golden_venue.js` made them, once), `tests/db`, `tests/api`, `tests/camera` (on the
+billiards simulator) and `tests/replay/test_demo_end_to_end.py` (the demo video through the whole stack).

@@ -45,6 +45,11 @@ class Settings(BaseSettings):
     smtp_from: str = "Loopool <no-reply@example.com>"
 
     @property
+    def data_path(self) -> Path:
+        """The data directory as an absolute path (a relative DATA_DIR is relative to the repository)."""
+        return self.data_dir if self.data_dir.is_absolute() else REPO_ROOT / self.data_dir
+
+    @property
     def email_enabled(self) -> bool:
         return bool(self.smtp_host)
 

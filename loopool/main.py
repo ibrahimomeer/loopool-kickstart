@@ -10,10 +10,13 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 
 from . import __version__
-from .api import calibration
+from .api import calibration, pool
+from .api import camera as camera_api
+from .api.runtime import Runtime, build_runtime
 from .config import REPO_ROOT, get_settings
 
 log = logging.getLogger("loopool")
@@ -26,11 +29,26 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         log.warning(
             "STAFF_PIN is empty: staff actions are open to anyone who can reach this server. Set it in .env."
         )
+    if not hasattr(app.state, "runtime"):
+        app.state.runtime = build_runtime()
+    rt = app.state.runtime
+    if rt.cameras is None:
+        from .camera.worker import CameraRegistry
+
+        rt.cameras = CameraRegistry(rt)
     yield
+    rt.cameras.stop_all()
 
 
-def create_app() -> FastAPI:
+def create_app(runtime: Runtime | None = None) -> FastAPI:
+    """The app. Tests pass their own `runtime` (fake clock, in-memory database); otherwise it is built from the settings."""
     app = FastAPI(title="Loopool", version=__version__, lifespan=lifespan)
+    if runtime is not None:
+        app.state.runtime = runtime
+    # the old workflow answered every request with `Access-Control-Allow-Origin: *`; staff and bar actions are guarded by the PIN
+    app.add_middleware(
+        CORSMiddleware, allow_origins=["*"], allow_methods=["GET", "POST"], allow_headers=["*"]
+    )
 
     @app.get("/health")
     def health() -> dict[str, object]:
@@ -41,6 +59,8 @@ def create_app() -> FastAPI:
         return FileResponse(WEB_DIR / "calibrate.html")
 
     app.include_router(calibration.router)
+    app.include_router(pool.router)
+    app.include_router(camera_api.router)
     return app
 
 

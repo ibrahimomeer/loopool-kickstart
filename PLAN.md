@@ -404,7 +404,36 @@ Original scope:
 - Port section 3's rules to `domain/rules/*` as pure functions with the old behaviour as the baseline, then your decisions on section 4 (items 1-3) as switchable options. Port the score rubric, now fed by measured geometry (`miss_quality`, `cue_ball_outcome`, `difficulty` computed from trajectories; thresholds tuned on replay data). Foul-review thresholds (0.6) become config; low-tracking-confidence calls go to `possible`.
 - **Tests (the old code had none):** groups, open table, turn changes, ball in hand, legal/illegal 8 and 9/10, win/loss, respots, review flow, undo snapshots (including undoing a finished game), staff actions, table-driven cases written from the old code's behaviour, plus a handful of golden scenarios replayed from the old demo script (`script.js` `SHOT_SPEC`, a scripted 14-shot 8-ball game with a break, a scratch, a low-confidence shot, ball in hand and the 8) as a regression check: I run the old `engine.js` under Node to generate expected-output fixtures, then require the Python engine to match.
 
-### Phase 5b: persistence, API, WebSocket (the end-to-end path)
+### Phase 5b: persistence, API, WebSocket (the end-to-end path) — DONE
+
+**What was built:**
+- **The venue as pure Python** (`loopool/domain/`): `state.py` (`VenueState`: players, tables with seats and game, the queue, results, feed, bar profile), `lifecycle.py` (the queue calls two players, check-in, a game starts and finishes, winner stays on, ETAs), `actions.py` (`handle(state, action, params, now)`: every action of the old `/pool` endpoint with its messages and HTTP codes, table-level undo), `public_state.py` (the object every screen polls, field for field), `venue.py` (bar profile and events).
+- **SQLite** (`loopool/db/`): SQLModel tables and a `Store` whose `transaction()` loads the venue, runs one request under a lock and writes back only the rows that changed. Requests take turns (the old workflow's overwrite race is gone), a request that raises saves nothing, and every shot is kept with its full `ShotRecord`.
+- **The API** (`loopool/api/`): the old UI's `GET /pool?action=` (the compatibility shim), `POST /api/pool/{action}`, `GET /api/state`, `GET /act` (the buttons in players' emails, with the old result page), `WS /ws` (the state for your own ticket whenever anything changes, plus `{"type": "shot"}` events), `GET /api/tables/{id}/frame.jpg` and `/pool-frame`, `GET/POST /api/tables/{id}/camera` (start and stop a table's camera), and `GET /pool-app`, which serves the app itself.
+- **Cameras** (`loopool/camera/`): a worker thread per table runs detections through the tracker, the shot segmenter and the rules; each finished shot goes to the table's game (or becomes a practice shot when no game is on), is stored, announced and snapshotted. A table counts as refereed and live while its worker runs.
+
+**Result:**
+- **The venue layer matches the old engine.** `old_venue_golden.json` holds the complete public state the ORIGINAL engine answered with after each of **224 requests in 14 flows** (the queue and check-in, a missed check-in, real tickets voting and flagging, the result and ratings, winner stays on and the 3-in-a-row hand-over, staff actions and undo, accounts, the bar profile and events, ETAs), recorded from an empty venue. The Python `handle` reproduces every one. That is a stronger check than the planned shape tests: it compares values as well as shapes.
+- **The existing UI runs unchanged against it.** With the server up, `http://localhost:8000/pool-app` is the old app in live mode. I started a match, replayed the demo through Table 1's camera, and the bar TV page followed the game shot by shot: the groups and potted balls, the camera's top-down photo after each shot, the feed line "Shot 11: Lee potted the 8. Lee wins!" and the "LEE WINS" banner. (Screenshots in `out/e2e/`.)
+- **End to end on the demo video** (`tests/replay/test_demo_end_to_end.py`): recorded detections go through the tracker, shot segmenter, rules, SQLite and the API. The 11 shots are stored with their records and scores, 11 `shot` events reach the screens, the result flows into ratings, history and the leaderboard, and the venue is identical after reopening the database file.
+- Tests: 77 new ones (530 in all) across `tests/domain` (golden, venue state), `tests/db`, `tests/api`, `tests/camera` and the end-to-end replay.
+
+**Decisions made while building (all reversible):**
+- **JSON columns, not a fully normalised schema.** Stable fields that are queried (who, rating, ticket status) are columns; a table's seats and game, a ticket's result, the feed are JSON. The venue is small and every request needs all of it, so it is loaded whole and only changed rows are written. Shots are rows of their own so shot statistics and ratings can be rebuilt later.
+- **Staff and bar actions need the PIN; players' do not.** Guarded: `start_match`, `switch_turn`, `foul`, `set_group`, `end_match`, `next_match`, `undo`, `reset_table`, `staff`, `shot`, `venue_save/open/delete`, `event_save/remove`. The PIN is `X-Staff-Pin` or `?pin=`. With `STAFF_PIN` unset the server is open and says so in its log.
+- **Ratings are still the old Elo** and the queue is still the old winner-stays-on: both are marked temporary, and Phases 7 and 8 replace them.
+- **A shot that arrives during a foul review (or after the result) is stored but not played**, and the event says `ignored`.
+- **A shot with no game on is a practice shot**, scored on its own and shown on the table.
+
+**Known limits (not hidden):**
+- **The old UI cannot use the PIN yet.** It sends no PIN, so with `STAFF_PIN` set, the staff tablet and the bar app are refused until Phase 9 adds the PIN prompt. Without a PIN everything works but staff actions are open to anyone who can reach the server.
+- **Cameras replay recorded files only.** A live camera needs a real-time detector: the classical detector takes about 40 ms a frame and the camera streams at 60, so it cannot keep up live. The "motion gate" in the architecture (detect rarely while the table is still, at full rate only during a shot) is not built and is not scheduled in any phase yet. Replays go flat out or at a chosen speed.
+- **The tracker is built for a table's game type when its camera starts** (8-ball: 16 balls); change the game type and the camera must be restarted. A camera does not restart itself when the server restarts, and a shot in progress at that moment is lost.
+- **Messages to players are produced but not emailed** (no mail server yet, Phase 9): the in-app "texts" and the email-button page work, and the log notes each unsent message without its text.
+- The phone hashes passwords, and the server stores that hash, as before (Phase 9 moves it to the server).
+- `/ws` is read-only and takes the same `ticket` and `player` the polling does. The old UI still polls; it will use the WebSocket in Phase 9.
+
+Original scope:
 - SQLite models, transactions, `public_state.py`, the REST actions, `GET /pool?action=` compat shim, WebSocket push, `frame.jpg`. Wire `pipeline → shot → rules → DB → WS`.
 - **Payoff:** the *existing* UI (with the base URL pointed at the new server) shows real shots from the replayed video: a real replay map on the TV and review screen.
 - **Tests:** API tests via FastAPI `TestClient`/WebSocket; a full replay-to-DB test on the demo video; JSON-shape tests of the public state against fixtures generated from the old `publicState`.
