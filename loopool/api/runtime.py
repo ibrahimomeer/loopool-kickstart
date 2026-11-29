@@ -20,6 +20,7 @@ from ..db.store import Store
 from ..domain.actions import BAR_ACTIONS, STAFF_ACTIONS, Outcome, handle
 from ..domain.public_state import public_state
 from ..domain.rules.types import DEFAULT_OPTIONS, RuleOptions
+from ..ratelimit import RateLimiter
 from ..ratings.glicko2 import GlickoConfig
 from ..ratings.system import Glicko2System
 from .hub import Hub
@@ -28,6 +29,13 @@ log = logging.getLogger("loopool")
 
 # Actions only staff (or the camera service) may take. Everything else is open to players.
 STAFF_ONLY = frozenset(STAFF_ACTIONS) | frozenset(BAR_ACTIONS) | {"shot", "staff"}
+
+
+def _is_password_try(action: str, params: dict[str, Any]) -> bool:
+    """A request that checks a password, which is what someone guessing would send: a few a minute per email is plenty."""
+    return action in ("account_login", "account_create") or (
+        action == "join" and bool(params.get("password"))
+    )
 
 
 def wall_clock_ms() -> int:
@@ -58,7 +66,9 @@ class Runtime:
         None  # the OpenRouter client (loopool.llm); None = no language model, no words, nothing else changes
     )
     words: Any = None  # background tips and commentary for each shot (loopool.llm.words.Words)
-    ask_limits: Any = None  # who may ask the referee how often (loopool.llm.ask.RateLimiter)
+    ask_limits: Any = None  # who may ask the referee how often (loopool.ratelimit.RateLimiter)
+    mailer: Any = None  # sends emails by SMTP (loopool.notify.email.Mailer); None = no mail server configured
+    auth_limits: RateLimiter = field(default_factory=lambda: RateLimiter(limit=10, window=60.0, total=300))
 
     def running_cameras(self) -> set[str]:
         return set(self.cameras.running_tables()) if self.cameras else set()
@@ -75,6 +85,10 @@ class Runtime:
         """Run an action in a transaction. Staff and bar actions need the PIN (when one is set)."""
         if action in STAFF_ONLY and not self.staff_allowed(pin):
             return self.refuse("Staff PIN required", 401, params)
+        if _is_password_try(action, params) and not self.auth_limits.allow(
+            str(params.get("email") or "").lower()
+        ):
+            return self.refuse("Too many tries for that email. Wait a minute and try again.", 429, params)
         now = self.clock()
         live = self.running_cameras()
         with self.store.transaction() as venue:
@@ -122,6 +136,11 @@ def build_runtime(settings: Settings | None = None, **overrides: Any) -> Runtime
     rt = Runtime(settings=settings, store=store, frames_dir=settings.data_path / "frames", **overrides)
     if rt.llm is None and settings.llm_enabled:
         attach_llm(rt)
+    if rt.mailer is None and settings.email_enabled and "send_messages" not in overrides:
+        from ..notify.email import Mailer
+
+        rt.mailer = Mailer(settings)
+        rt.send_messages = rt.mailer.send
     return rt
 
 

@@ -40,6 +40,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     rt.cameras.stop_all()
     if rt.words is not None:
         rt.words.close()
+    if rt.mailer is not None:
+        rt.mailer.close()
 
 
 def create_app(runtime: Runtime | None = None) -> FastAPI:

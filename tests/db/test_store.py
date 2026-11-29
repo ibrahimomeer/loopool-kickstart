@@ -25,7 +25,7 @@ def play_a_bit(store: Store) -> None:
         handle(
             v,
             "account_create",
-            {"email": "a@example.com", "hash": "abcdef0123456789", "name": "Ann"},
+            {"email": "a@example.com", "password": "abcdef0123456789", "name": "Ann"},
             NOW + 5,
         )
         handle(v, "venue_save", {"profile": '{"name": "Rack Room"}'}, NOW + 6)

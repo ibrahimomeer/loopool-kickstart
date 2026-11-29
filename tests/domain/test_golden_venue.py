@@ -2,7 +2,8 @@
 staff actions, undo, accounts, the bar profile and events. `fixtures/old_venue_golden.json` holds the complete public
 state the old engine answered with after every request of 14 flows (224 requests), recorded from an empty venue (the old
 engine's pretend players are not part of the new system). The Python `handle` must answer identically, with the old Elo
-supplied as the rating system (the app itself rates with Glicko-2) and without the six keys the new screens add, and with the queue set to winner stays on."""
+supplied as the rating system (the app itself rates with Glicko-2) and without the seven keys the new screens add, and with the queue set to winner stays on (and the old
+phone-side password hash sent as the `password`, which the server now hashes itself)."""
 
 from __future__ import annotations
 
@@ -20,9 +21,9 @@ from .legacy_elo import LegacyElo
 
 # The old engine rated with Elo (tests/domain/legacy_elo.py supplies it here), and its screens did not know about the
 # provisional mark, the RD, win chances or starting rating that the rating system adds, nor the queue rules and "next up" lists of the queue
-# strategies. Those six keys are the only difference, and the venue is set to winner stays on (the old behaviour).
+# strategies. Those seven keys are the only difference, and the venue is set to winner stays on (the old behaviour).
 OLD_OPTIONS = replace(RuleOptions.legacy(), ratings=LegacyElo())
-NEW_KEYS = {"provisional", "rd", "winProb", "startRating", "queueRules", "nextUp"}
+NEW_KEYS = {"provisional", "rd", "winProb", "startRating", "queueRules", "nextUp", "token"}
 
 GOLDEN = json.loads((Path(__file__).parent / "fixtures" / "old_venue_golden.json").read_text())
 NOW = GOLDEN["now"]
@@ -72,6 +73,10 @@ def test_the_python_venue_answers_exactly_like_the_old_engine(scenario):
             name = params.pop("ticketOf")
             q = next((x for x in reversed(s.queue) if x.name == name), None)
             params["ticket"] = q.ticket if q else "NONE"
+        if (
+            "hash" in params
+        ):  # the old UI sent a hash of the password; the new server takes the password itself
+            params["password"] = params.pop("hash")
         if step["action"] == "shot" and step["event"] is not None:
             params["event"] = json.dumps(step["event"])
         out = handle(s, step["action"], params, NOW + step["at"], OLD_OPTIONS)

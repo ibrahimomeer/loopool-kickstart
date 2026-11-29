@@ -68,7 +68,7 @@ def test_a_player_who_gave_an_email_gets_messages_to_send_with_working_links():
     assert turn["buttons"] == [
         {
             "label": "I'm at the table",
-            "url": f"https://loopool.example/pool-act?a=checkin&t=A102&k={s.queue[0].key}",
+            "url": f"https://loopool.example/act?a=checkin&t=A102&k={s.queue[0].key}",
             "style": "",
         }
     ]

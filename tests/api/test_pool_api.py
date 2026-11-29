@@ -177,7 +177,7 @@ def test_the_email_button_page_checks_the_player_in_and_refuses_a_wrong_key(api)
     get(client, action="join", name="Ann", email="ann@example.com", gameType="8-ball", refOnly="true")
     get(client, action="join", name="Bob", gameType="8-ball", refOnly="true")
     link = next(b["url"] for n in rt.sent for b in n["buttons"] if b["label"] == "I'm at the table")
-    assert link.startswith("http://loopool.test/pool-act?a=checkin&t=A102&k=")
+    assert link.startswith("http://loopool.test/act?a=checkin&t=A102&k=")
     key = link.split("k=")[1]
     page = client.get("/act", params={"a": "checkin", "t": "A102", "k": key})
     assert (

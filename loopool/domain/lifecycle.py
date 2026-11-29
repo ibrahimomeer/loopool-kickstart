@@ -88,9 +88,7 @@ def table_of(s: VenueState, q: Ticket | None) -> TableState | None:
 def act_link(s: VenueState, q: Ticket, action: str, vote: str | None) -> str:
     from urllib.parse import quote
 
-    return f"{s.base}/pool-act?a={action}&t={quote(q.ticket, safe='')}&k={q.key}" + (
-        f"&v={vote}" if vote else ""
-    )
+    return f"{s.base}/act?a={action}&t={quote(q.ticket, safe='')}&k={q.key}" + (f"&v={vote}" if vote else "")
 
 
 def text_ticket(

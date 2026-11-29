@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from ..queue import strategies as queue_settings
+from . import auth
 from . import lifecycle as life
 from .public_state import public_state
 from .rules import engine as rules
@@ -42,7 +43,6 @@ STAFF_ACTIONS = (
 )
 BAR_ACTIONS = ("venue_save", "venue_open", "venue_delete", "event_save", "event_remove", "queue_save")
 EMAIL = re.compile(r"^[^\s@]+@[^\s@]+\.[^\s@]+$")
-HASH = re.compile(r"^[a-f0-9]{16,64}$")
 
 
 @dataclass
@@ -323,7 +323,7 @@ def _join(s: VenueState, p: dict[str, Any], now: int, notes: list[dict[str, Any]
     if em and not email:
         raise _Fail("That email address doesn't look right.")
     acct = s.accounts.get(email.lower()) if email else None
-    if acct and str(p.get("hash") or "") != acct["hash"]:
+    if acct and not auth.proves_account(acct, p):
         raise _Fail(f"There's an account for {email}. Log in to join the queue.", 401)
     pid = next((k for k, pl in s.players.items() if pl.name.lower() == name.lower()), None)
     # Already on the board or at a table under this name: if it's the same person (same ticket or same email), hand
@@ -371,13 +371,12 @@ def _join(s: VenueState, p: dict[str, Any], now: int, notes: list[dict[str, Any]
 
 
 def _account(s: VenueState, action: str, p: dict[str, Any], now: int, extra: dict[str, Any]) -> None:
-    """Player accounts. The phone sends a SHA-256 of the password, which is what is stored: kept as the old UI
-    expects it until Phase 9 moves the hashing to the server (see PLAN.md decision 4)."""
+    """Player accounts (domain/auth.py): the password is hashed here, and a correct one is answered with a token."""
     email = str(p.get("email") or "").strip().lower()
-    hash_ = str(p.get("hash") or "")
+    password = str(p.get("password") or "")
     if not EMAIL.match(email):
         raise _Fail("Enter the email you play with.")
-    if not HASH.match(hash_):
+    if not auth.MIN_PASSWORD <= len(password) <= auth.MAX_PASSWORD:
         raise _Fail("Choose a password of at least 6 characters.")
     a = s.accounts.get(email)
     if action == "account_create":
@@ -386,12 +385,16 @@ def _account(s: VenueState, action: str, p: dict[str, Any], now: int, extra: dic
             raise _Fail("Please enter your name.")
         if a:
             raise _Fail("There's already an account for this email. Log in instead.", 409)
-        s.accounts[email] = {"name": name, "email": email, "hash": hash_, "at": now}
-        extra["account"] = {"name": name, "email": email}
-    else:
-        if not a or a["hash"] != hash_:
-            raise _Fail("That email and password don't match.", 401)
-        extra["account"] = {"name": a["name"], "email": a["email"]}
+        a = s.accounts[email] = {
+            "name": name,
+            "email": email,
+            "hash": auth.hash_password(password),
+            "at": now,
+        }
+    elif not a or not auth.verify_password(password, a["hash"]):
+        raise _Fail("That email and password don't match.", 401)
+    assert a is not None
+    extra["account"] = {"name": a["name"], "email": a["email"], "token": auth.add_token(a)}
 
 
 # ------------------------------------------------------------------ shots

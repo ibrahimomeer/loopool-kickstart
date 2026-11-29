@@ -51,6 +51,7 @@ class Settings(BaseSettings):
     smtp_port: int = 587
     smtp_user: str = ""
     smtp_password: str = ""
+    smtp_security: str = "starttls"  # "starttls" (port 587), "ssl" (port 465) or "none" (a local test server)
     smtp_from: str = "Loopool <no-reply@example.com>"
 
     @property
