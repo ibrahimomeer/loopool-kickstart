@@ -151,7 +151,7 @@ function renderBizApp(st) {
 function renderBizHome(root, st) {
   const v = st.venue, cams = BAPP.cam ? BAPP.cam.running() : [], ev = v.eventId && (st.events || []).find(e => e.id === v.eventId);
   const playing = st.tables.filter(t => t.game).length;
-  const sig = JSON.stringify([v, cams, ev && ev.title, playing, st.queue.length, st.tables.map(t => t.camLive)]);
+  const sig = JSON.stringify([v, cams, ev && ev.title, playing, st.queue.length, st.tables.map(t => t.camLive), st.queueRules]);
   if (BAPP.sig.home !== sig) {
     BAPP.sig.home = sig;
     const today = bizToday(v, st.now);
@@ -165,12 +165,29 @@ function renderBizHome(root, st) {
           <button class="b big" data-act="biz-totv">${cams.length ? 'Back to the bar TV' : 'Open the bar TV'}</button>
           ${cams.length ? '<button class="b big" data-act="biz-stopcam">Stop the camera</button>' : ''}
           ${v.open ? '<button class="b big danger" data-act="biz-end">End the night</button>' : ''}</div>
+        ${queueCard(st)}
       </div></section>`;
   }
   renderVenue($('[data-bs="home"] [data-venue]', root), st);   // every table in the session, the queue board, results
   renderStaff(st);
   renderBizEvents($('[data-bevents]', root), st);
 }
+
+// How the queue runs (winner stays on, round robin, skill matched) is a setting of the bar, kept on the server.
+function queueCard(st) {
+  const q = st.queueRules; if (!q) return '';
+  const opts = q.choices.map(c => `<option value="${c.id}"${c.id === q.strategy ? ' selected' : ''}>${esc(c.label)}</option>`).join('');
+  return `<section class="biz-card"><div class="biz-hd"><span class="sign">How the queue runs</span></div>
+    <div class="biz-f"><label for="qMode">Queue mode</label><select id="qMode">${opts}</select><small id="qAbout">${esc(q.about)}</small></div>
+    <div class="biz-f"><label for="qWait">Longest wait in minutes (skill matched)</label><input id="qWait" type="number" min="1" max="120" value="${q.maxWaitMin}"${q.strategy === 'skill_matched' ? '' : ' disabled'}></div>
+    <div class="biz-row"><button class="b go" data-act="biz-queuesave">Save</button></div></section>`;
+}
+document.addEventListener('change', e => {
+  if (e.target.id !== 'qMode') return;
+  const q = S.state && S.state.queueRules, c = q && q.choices.find(x => x.id === e.target.value);
+  if ($('#qAbout') && c) $('#qAbout').textContent = c.about;
+  if ($('#qWait')) $('#qWait').disabled = e.target.value !== 'skill_matched';
+});
 
 // Start a game: with the camera referee, by hand, or call the next names from the queue
 function renderStartGame(el, st) {
@@ -263,6 +280,7 @@ document.addEventListener('click', async e => {
   else if (y === 'totv') go('tv');
   else if (y === 'tvexit') go('home');
   else if (y === 'stopcam') { if (BAPP.cam) BAPP.cam.stopAll(); BAPP.sig = {}; toast('Camera stopped. Games go on without the camera referee.'); render(); }
+  else if (y === 'queuesave') { const r = await act('queue_save', { strategy: $('#qMode').value, maxWaitMin: $('#qWait').disabled ? undefined : $('#qWait').value }); if (r && r.ok) { BAPP.sig = {}; toast('The queue now runs as: ' + r.queueRules.label + '.'); render(); } }
   else if (y === 'callnext') { const table = $('#qTable').value; const r = await act('next_match', { table }); if (r && r.ok) { toast('The next names were called to the table.'); go('home'); } }
   else if (y === 'end') {
     if (!await askConfirm({ title: 'End the night?', text: 'The camera stops and players see that you’re closed. Games in progress stay as they are.', yes: 'End the night', no: 'Keep going' })) return;

@@ -42,15 +42,29 @@ def test_the_state_says_what_a_new_player_starts_at(client):
     assert client.get("/api/state").json()["rules"]["startRating"] == 1500
 
 
-@pytest.mark.parametrize("name", ["app.js", "player.js"])
+def test_the_page_takes_the_queue_rule_from_the_venue_instead_of_always_saying_winner_stays(client):
+    page = client.get("/pool-app").text
+    assert "function queueLine(st)" in page and "function keepsWinner(st)" in page
+    assert "me.side === 'champ' && keepsWinner(st) ? 'YOU HOLD THE TABLE'" in page  # only where winners stay
+    assert (
+        "${queueLine(st)}" in page
+        and "Winner stays on, ${st.rules.maxWins} wins max while people wait</li>" not in page
+    )
+    assert "Next match:" in page and 'data-act="biz-queuesave"' in page and "queue_save" in page
+
+
+@pytest.mark.parametrize("name", ["app.js", "player.js", "business.js"])
 def test_the_served_page_is_built_from_the_current_source(client, name):
-    """Edit source/src and forget `node source/build.js`: this fails. (Every function and template line of the two files
-    that this phase touched must appear verbatim in the page.)"""
+    """Edit source/src and forget `node source/build.js`: this fails. (Every function and template line of the three files
+    that the rating and queue work touched must appear verbatim in the page.)"""
     page = client.get("/pool-app").text
     source = (ROOT / "source" / "src" / name).read_text()
     missing = [
         line.strip()
         for line in source.splitlines()
-        if re.search(r"rtg\(|odds\(|startRating", line) and line.strip() not in page
+        if re.search(
+            r"rtg\(|odds\(|startRating|queueLine|keepsWinner|sideTag|queueRules|nextUp|queue_save", line
+        )
+        and line.strip() not in page
     ]
     assert missing == []

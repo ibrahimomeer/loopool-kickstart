@@ -2318,7 +2318,7 @@ function renderBizApp(st) {
 function renderBizHome(root, st) {
   const v = st.venue, cams = BAPP.cam ? BAPP.cam.running() : [], ev = v.eventId && (st.events || []).find(e => e.id === v.eventId);
   const playing = st.tables.filter(t => t.game).length;
-  const sig = JSON.stringify([v, cams, ev && ev.title, playing, st.queue.length, st.tables.map(t => t.camLive)]);
+  const sig = JSON.stringify([v, cams, ev && ev.title, playing, st.queue.length, st.tables.map(t => t.camLive), st.queueRules]);
   if (BAPP.sig.home !== sig) {
     BAPP.sig.home = sig;
     const today = bizToday(v, st.now);
@@ -2332,12 +2332,29 @@ function renderBizHome(root, st) {
           <button class="b big" data-act="biz-totv">${cams.length ? 'Back to the bar TV' : 'Open the bar TV'}</button>
           ${cams.length ? '<button class="b big" data-act="biz-stopcam">Stop the camera</button>' : ''}
           ${v.open ? '<button class="b big danger" data-act="biz-end">End the night</button>' : ''}</div>
+        ${queueCard(st)}
       </div></section>`;
   }
   renderVenue($('[data-bs="home"] [data-venue]', root), st);   // every table in the session, the queue board, results
   renderStaff(st);
   renderBizEvents($('[data-bevents]', root), st);
 }
+
+// How the queue runs (winner stays on, round robin, skill matched) is a setting of the bar, kept on the server.
+function queueCard(st) {
+  const q = st.queueRules; if (!q) return '';
+  const opts = q.choices.map(c => `<option value="${c.id}"${c.id === q.strategy ? ' selected' : ''}>${esc(c.label)}</option>`).join('');
+  return `<section class="biz-card"><div class="biz-hd"><span class="sign">How the queue runs</span></div>
+    <div class="biz-f"><label for="qMode">Queue mode</label><select id="qMode">${opts}</select><small id="qAbout">${esc(q.about)}</small></div>
+    <div class="biz-f"><label for="qWait">Longest wait in minutes (skill matched)</label><input id="qWait" type="number" min="1" max="120" value="${q.maxWaitMin}"${q.strategy === 'skill_matched' ? '' : ' disabled'}></div>
+    <div class="biz-row"><button class="b go" data-act="biz-queuesave">Save</button></div></section>`;
+}
+document.addEventListener('change', e => {
+  if (e.target.id !== 'qMode') return;
+  const q = S.state && S.state.queueRules, c = q && q.choices.find(x => x.id === e.target.value);
+  if ($('#qAbout') && c) $('#qAbout').textContent = c.about;
+  if ($('#qWait')) $('#qWait').disabled = e.target.value !== 'skill_matched';
+});
 
 // Start a game: with the camera referee, by hand, or call the next names from the queue
 function renderStartGame(el, st) {
@@ -2430,6 +2447,7 @@ document.addEventListener('click', async e => {
   else if (y === 'totv') go('tv');
   else if (y === 'tvexit') go('home');
   else if (y === 'stopcam') { if (BAPP.cam) BAPP.cam.stopAll(); BAPP.sig = {}; toast('Camera stopped. Games go on without the camera referee.'); render(); }
+  else if (y === 'queuesave') { const r = await act('queue_save', { strategy: $('#qMode').value, maxWaitMin: $('#qWait').disabled ? undefined : $('#qWait').value }); if (r && r.ok) { BAPP.sig = {}; toast('The queue now runs as: ' + r.queueRules.label + '.'); render(); } }
   else if (y === 'callnext') { const table = $('#qTable').value; const r = await act('next_match', { table }); if (r && r.ok) { toast('The next names were called to the table.'); go('home'); } }
   else if (y === 'end') {
     if (!await askConfirm({ title: 'End the night?', text: 'The camera stops and players see that you’re closed. Games in progress stay as they are.', yes: 'End the night', no: 'Keep going' })) return;
@@ -3052,6 +3070,14 @@ function shotLine(s, noScore) {
 // is each side's chance of winning in percent. A server that says neither (the in-browser demo) shows plain numbers.
 function rtg(x) { return x.rating + (x.provisional ? '?' : ''); }
 function odds(t, side) { return t && t.winProb ? t.winProb[side] + '% to win' : ''; }
+// How the venue runs its queue. A server that says nothing (the in-browser demo) runs "winner stays on", as this page always did.
+function keepsWinner(st) { return !st.queueRules || st.queueRules.keepsWinner; }
+function queueLine(st) {
+  const q = st.queueRules;
+  if (!q || q.keepsWinner) return `Winner stays on, ${st.rules.maxWins} wins max while people wait`;
+  return q.strategy === 'skill_matched' ? `Matched with a player close to your rating, and nobody waits more than ${q.maxWaitMin} minutes` : 'Everyone plays in turn: the next two names on the board play each other';
+}
+function sideTag(st, side) { return keepsWinner(st) ? `<small>${side === 'champ' ? 'holds the table' : 'challenger'}</small>` : ''; }
 function lbHTML(st, pid, top) {
   const L = st.leaderboard, mine = L.findIndex(p => p.pid === pid);
   const rows = L.slice(0, top).map((p, i) => [i, p]);
@@ -3070,7 +3096,8 @@ function boardHTML(st, opts) {
       const right = mine ? 'you' : opts.eta ? (q.eta ? '~' + q.eta.min + ' min' : '') : (q.refOnly ? 'table 1' : 'any table');
       return `<li class="${mine ? 'me' : ''}"><span>${i + 1}. ${esc(q.name)}</span><small>${right}</small></li>`;
     }));
-  return `<section class="board" aria-label="Queue board"><span class="label">${esc(opts.title || 'The board')}</span>${items.length ? `<ol>${items.join('')}</ol>` : '<span class="empty">Nobody waiting</span>'}</section>`;
+  const next = (st.tables.find(t => (!opts.gameType || t.gameType === opts.gameType) && t.nextUp && t.nextUp.length === 2) || {}).nextUp;
+  return `<section class="board" aria-label="Queue board"><span class="label">${esc(opts.title || 'The board')}</span>${next ? `<span class="empty" style="font-size:18px">Next match: ${esc(next[0])} vs ${esc(next[1])}</span>` : ''}${items.length ? `<ol>${items.join('')}</ol>` : '<span class="empty">Nobody waiting</span>'}</section>`;
 }
 function floorHTML(st, mode) {
   const pos = ['a', 'c', 'b2', 'd'];
@@ -3246,7 +3273,7 @@ const PHONE = {
       ${floorHTML(st)}
       <div class="rows">${rows}</div>
       <button class="cta" data-act="openjoin">Join the queue</button>
-      <ul class="rules"><li>${ICON.tallyRule}Winner stays on, ${st.rules.maxWins} wins max while people wait</li><li>${ICON.clock}${Math.round(st.rules.checkinSec / 60)} minutes to check in when you're called</li><li>${ICON.cam}Table 1 has the camera referee. Games there are rated.</li></ul>`;
+      <ul class="rules"><li>${ICON.tallyRule}${queueLine(st)}</li><li>${ICON.clock}${Math.round(st.rules.checkinSec / 60)} minutes to check in when you're called</li><li>${ICON.cam}Table 1 has the camera referee. Games there are rated.</li></ul>`;
   },
   join() {
     const d = S.draft, nine = d.gameType === '9-ball';
@@ -3276,14 +3303,14 @@ const PHONE = {
     return `${topBar(`<span class="mono" style="font-size:13px;color:var(--brass)">${esc(me.ticket)}</span>`)}
       <div class="ready"><span class="label">Your table is ready</span><span class="big">${esc(t.name).toUpperCase()}</span><div class="count"><b>${mmss(liveLeft(t[me.side].checkinLeft))}</b><span>left to check in</span></div></div>
       ${floorHTML(st, 'you')}
-      ${opp ? `<div class="versus"><div class="p"><span class="chalk">${esc(me.name)}</span><small>rating ${rtg(me)}</small>${odds(t, me.side) ? `<small>${odds(t, me.side)}</small>` : ''}<small>${me.side === 'champ' ? 'holds the table' : 'challenger'}</small></div><span class="x">VS</span><div class="p r"><span class="chalk">${esc(opp.name)}</span><small>rating ${rtg(opp)}</small>${odds(t, oppSide) ? `<small>${odds(t, oppSide)}</small>` : ''}<small>${oppSide === 'champ' ? 'holds the table' : 'challenger'}</small>${oppSide === 'champ' && t.streak ? tally(t.streak, st.rules.maxWins) : ''}</div></div>` : ''}
-      <p class="lede" style="font-size:14px">Winner stays on.${opp && oppSide === 'champ' ? ' Beat ' + esc(opp.name) + ' to take over ' + esc(t.name) + '.' : ''} If you don't check in, the next name on the board is called.</p>
+      ${opp ? `<div class="versus"><div class="p"><span class="chalk">${esc(me.name)}</span><small>rating ${rtg(me)}</small>${odds(t, me.side) ? `<small>${odds(t, me.side)}</small>` : ''}${sideTag(st, me.side)}</div><span class="x">VS</span><div class="p r"><span class="chalk">${esc(opp.name)}</span><small>rating ${rtg(opp)}</small>${odds(t, oppSide) ? `<small>${odds(t, oppSide)}</small>` : ''}${sideTag(st, oppSide)}${oppSide === 'champ' && t.streak ? tally(t.streak, st.rules.maxWins) : ''}</div></div>` : ''}
+      <p class="lede" style="font-size:14px">${keepsWinner(st) ? 'Winner stays on.' + (opp && oppSide === 'champ' ? ' Beat ' + esc(opp.name) + ' to take over ' + esc(t.name) + '.' : '') : st.queueRules.strategy === 'skill_matched' ? 'You were matched with a player close to your rating.' : 'You are next in turn.'} If you don't check in, the next name on the board is called.</p>
       <div class="push"><button class="cta" data-act="checkin">I'm at the table</button><button class="quiet" data-act="leave">I can't make it: give up my spot</button></div>`;
   },
   seated(st, me, t) {
     const other = t[me.side === 'champ' ? 'challenger' : 'champ'];
-    return `${tableBar(t, `<span class="mono dim" style="font-size:13px">${me.side === 'champ' ? 'YOU HOLD THE TABLE' : 'CHECKED IN'}</span>`)}
-      <h1 class="h1">${other ? (other.present ? 'Racking up' : esc(other.name) + '<br>is on the way') : 'Waiting for<br>a challenger'}</h1>
+    return `${tableBar(t, `<span class="mono dim" style="font-size:13px">${me.side === 'champ' && keepsWinner(st) ? 'YOU HOLD THE TABLE' : 'CHECKED IN'}</span>`)}
+      <h1 class="h1">${other ? (other.present ? 'Racking up' : esc(other.name) + '<br>is on the way') : (keepsWinner(st) ? 'Waiting for<br>a challenger' : 'Waiting for<br>an opponent')}</h1>
       <p class="lede">${other ? (other.present ? 'Both players are here. The camera starts scoring from the break.' : esc(other.name) + ' has ' + mmss(liveLeft(other.checkinLeft)) + ' to check in.') : 'The next name on the board for ' + esc(t.gameType) + ' is called as soon as they join.'}</p>
       ${me.side === 'champ' && t.streak ? `<div class="hold"><div class="hd"><b>Your run on ${esc(t.name)}</b>${tally(t.streak, st.rules.maxWins)}</div></div>` : ''}
       ${boardHTML(st, { gameType: t.gameType, title: 'The board · ' + t.gameType })}
@@ -3367,7 +3394,7 @@ const PHONE = {
 };
 function playerPanel(st, t, g, side) {
   const grp = g.groups[side], all = groupBalls(grp), left = all.filter(b => g.onTable.includes(b)), potted = all.filter(b => !g.onTable.includes(b));
-  const flag = g.turn === side ? `<span class="flag shoot">${g.ballInHand ? 'Ball in hand' : 'To shoot'}</span>` : side === 'champ' ? '<span class="flag hold">Holds table</span>' : '<span></span>';
+  const flag = g.turn === side ? `<span class="flag shoot">${g.ballInHand ? 'Ball in hand' : 'To shoot'}</span>` : side === 'champ' && keepsWinner(st) ? '<span class="flag hold">Holds table</span>' : '<span></span>';
   const sub = grp ? grp + ' · ' + (left.length ? left.length + ' left' : 'on the 8') : 'open table';
   const tray = !grp ? '<span class="open">First ball potted decides the groups</span>' : potted.length ? potted.map(ballChip).join('') : '<span class="open">None potted yet</span>';
   return `<div class="player${g.turn === side ? ' turn' : ''}"><div class="hd"><span class="chalk">${esc(t[side].name)}<small>${sub}</small></span>${flag}</div><div class="tray" aria-label="Potted balls">${tray}</div></div>`;
@@ -3412,7 +3439,7 @@ function renderTV(el, st, key) {
   fitTV(el);
   const t = cameraTable(st) || refTable(st), g = t.game && t.game.mode === 'camera' ? t.game : null;
   const feed = st.feed.slice(0, 5), top = st.leaderboard.slice(0, 6);
-  const sig = JSON.stringify([t.id, t.frameAt, t.gameType, t.status, t.streak, !g && t.game && t.game.minutes, t.champ && [t.champ.name, rtg(t.champ)], t.winProb, t.challenger && [t.challenger.name, t.challenger.present], g && [g.id, g.shots.length, g.status, g.turn, g.review && [g.review.staff, g.review.votes], g.shots[g.shots.length - 1]], st.queue.map(q => q.ticket + q.status + (q.eta && q.eta.min)), top.map(p => p.name + rtg(p)), st.leaderboard.map(p => p.badges), st.recent.slice(0, 3).map(r => r.at), feed.map(f => f.at + f.text), S.qr ? 1 : 0, st.me && st.me.ticket]);
+  const sig = JSON.stringify([t.id, t.frameAt, t.gameType, t.status, t.streak, !g && t.game && t.game.minutes, t.champ && [t.champ.name, rtg(t.champ)], t.winProb, t.challenger && [t.challenger.name, t.challenger.present], g && [g.id, g.shots.length, g.status, g.turn, g.review && [g.review.staff, g.review.votes], g.shots[g.shots.length - 1]], st.queue.map(q => q.ticket + q.status + (q.eta && q.eta.min)), st.tables.map(x => x.nextUp), top.map(p => p.name + rtg(p)), st.leaderboard.map(p => p.badges), st.recent.slice(0, 3).map(r => r.at), feed.map(f => f.at + f.text), S.qr ? 1 : 0, st.me && st.me.ticket]);
   if (S.sigs.get(el) === sig) return;
   S.sigs.set(el, sig);
   let board = '', banner = '', idle = '';
@@ -3516,7 +3543,7 @@ function renderStaff(st) {
   const cam = g && g.mode === 'camera', live = cam && g.status === 'live', type = (g && g.gameType) || t.gameType, eight = type === '8-ball';
   // each tool is switched off when it cannot do anything on this table, and the line beside the table name says why
   let now;
-  if (!g) now = (t.champ ? t.champ.name + ' holds the table' + (t.challenger ? ', ' + t.challenger.name + ' is checking in' : ', waiting for a challenger') : 'Free') + '. No game to fix.';
+  if (!g) now = (t.champ ? t.champ.name + (keepsWinner(st) ? ' holds the table' : ' is at the table') + (t.challenger ? ', ' + t.challenger.name + ' is checking in' : (keepsWinner(st) ? ', waiting for a challenger' : ', waiting for an opponent')) : 'Free') + '. No game to fix.';
   else if (!cam) now = type + ' · ' + g.minutes + ' min in · no camera here, so staff can only declare the winner or clear the table.';
   else now = type + ' · ' + (g.shots.length ? 'shot ' + g.shots.length : 'no shots yet') + ' · ' + (g.turn ? t[g.turn].name + ' to shoot' + (g.ballInHand ? ' (ball in hand)' : '') : g.status === 'confirm' ? 'game over, players are confirming the result' : 'paused for a foul review: decide it on the table card above');
   $('#sNow').textContent = now;
