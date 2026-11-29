@@ -41,8 +41,9 @@ from .types import (
     rack_positions,
 )
 
-VOTE_BUTTONS = (("Foul", "vote", "accept"), ("No foul", "vote", "dispute"))
-CONFIRM_BUTTONS = (("Confirm result", "confirm", None),)
+# (label, action, vote, style): the old engine's button arrays
+VOTE_BUTTONS = (("Foul", "vote", "accept", "foul"), ("No foul", "vote", "dispute", ""))
+CONFIRM_BUTTONS = (("Confirm result", "confirm", None, ""),)
 
 
 def new_game(

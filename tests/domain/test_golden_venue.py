@@ -1,0 +1,63 @@
+"""The venue layer against the ORIGINAL engine: the queue, check-in, games with real tickets, results and ratings,
+staff actions, undo, accounts, the bar profile and events. `fixtures/old_venue_golden.json` holds the complete public
+state the old engine answered with after every request of 12 flows (175 requests), recorded from an empty venue (the old
+engine's pretend players are not part of the new system). The Python `handle` must answer identically."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from loopool.domain.actions import handle
+from loopool.domain.rules.types import RuleOptions
+from loopool.domain.state import new_venue_state
+
+GOLDEN = json.loads((Path(__file__).parent / "fixtures" / "old_venue_golden.json").read_text())
+NOW = GOLDEN["now"]
+
+
+def first_difference(a, b, path="response"):
+    """Where two JSON values first differ (for a readable failure)."""
+    if type(a) is not type(b) and not (isinstance(a, int | float) and isinstance(b, int | float)):
+        return f"{path}: {a!r} != {b!r}"
+    if isinstance(a, dict):
+        for k in sorted(set(a) | set(b)):
+            if k not in a or k not in b:
+                return (
+                    f"{path}.{k}: only in {'expected' if k in a else 'actual'}: {(a if k in a else b)[k]!r}"
+                )
+            d = first_difference(a[k], b[k], f"{path}.{k}")
+            if d:
+                return d
+        return None
+    if isinstance(a, list):
+        if len(a) != len(b):
+            return f"{path}: length {len(a)} != {len(b)}: {a!r} vs {b!r}"
+        for i, (x, y) in enumerate(zip(a, b, strict=True)):
+            d = first_difference(x, y, f"{path}[{i}]")
+            if d:
+                return d
+        return None
+    return None if a == b else f"{path}: expected {a!r}, got {b!r}"
+
+
+@pytest.mark.parametrize("scenario", GOLDEN["scenarios"], ids=lambda s: s["name"])
+def test_the_python_venue_answers_exactly_like_the_old_engine(scenario):
+    s = new_venue_state()
+    for n, step in enumerate(scenario["steps"], 1):
+        params = dict(step["params"])
+        if "ticketOf" in params:
+            # tickets are named in the flows: a game's id comes from the ticket counter, so the numbers move around
+            name = params.pop("ticketOf")
+            q = next((x for x in reversed(s.queue) if x.name == name), None)
+            params["ticket"] = q.ticket if q else "NONE"
+        if step["action"] == "shot" and step["event"] is not None:
+            params["event"] = json.dumps(step["event"])
+        out = handle(s, step["action"], params, NOW + step["at"], RuleOptions.legacy())
+        diff = first_difference(step["response"], json.loads(json.dumps(out.response)))
+        assert diff is None, f"{scenario['name']} step {n} ({step['action']} {step['params']}): {diff}"
+        assert len(out.notify) == step["notifyCount"], f"step {n}: messages to email"
+        finished = json.loads(json.dumps(out.finished)) if out.finished else None
+        assert finished == step["finished"], f"step {n}: the finished games"

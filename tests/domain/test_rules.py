@@ -335,7 +335,7 @@ def test_the_winner_is_told_you_win_and_the_loser_is_told_who_won():
     note = next(e for e in res.effects if isinstance(e, Notify))
     assert note.texts["champ"].startswith("Sam potted the 8. You win!")
     assert note.texts["challenger"].startswith("Sam potted the 8. Sam wins.")
-    assert note.buttons == (("Confirm result", "confirm", None),)
+    assert note.buttons == (("Confirm result", "confirm", None, ""),)
 
 
 def test_a_game_without_a_camera_is_reported_by_one_player_and_confirmed_by_the_other():

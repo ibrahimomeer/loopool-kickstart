@@ -280,7 +280,7 @@ class Notify:
 
     texts: dict[str, str]
     subject: str
-    buttons: tuple[tuple[str, str, str | None], ...] = ()
+    buttons: tuple[tuple[str, str, str | None, str], ...] = ()  # (label, action, vote, style)
 
 
 @dataclass(frozen=True)
