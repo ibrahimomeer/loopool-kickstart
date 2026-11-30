@@ -1,0 +1,252 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>Table calibration · Loopool</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Big+Shoulders:wght@800&family=IBM+Plex+Mono:wght@400;500&family=Instrument+Sans:wght@400;500;600&display=swap">
+<style>
+/* Same "Chalkboard" tokens as the app (source/src/head.html). */
+:root {
+  color-scheme: dark;
+  --board: #1c2723; --board-2: #233029; --board-3: #2a3832; --tv: #121a17;
+  --line: #33413b; --line-2: #3a4842; --line-3: #5b6a63;
+  --chalk: #ecefe9; --dim: #a4afa8; --faint: #8e9b94;
+  --blue: #5b9be8; --blue-ink: #0e1714; --blue-text: #8fbcf2;
+  --brass: #e5ad3e; --foul: #ff7a6b; --good: #67d394;
+  --f-sign: "Big Shoulders", "Arial Narrow", "Roboto Condensed", sans-serif;
+  --f-body: "Instrument Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --f-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+html, body { margin: 0; }
+body { background: var(--board); color: var(--chalk); font: 15px/1.45 var(--f-body); -webkit-font-smoothing: antialiased; }
+button, input, select { font: inherit; color: inherit; }
+button { cursor: pointer; }
+:focus-visible { outline: 2px solid var(--blue-text); outline-offset: 2px; }
+h1, h2, p { margin: 0; }
+.label { font: 500 11px/1.3 var(--f-mono); letter-spacing: .14em; text-transform: uppercase; color: var(--dim); }
+.top { background: var(--tv); border-bottom: 1px solid var(--line); }
+.wrap { max-width: 1320px; margin: 0 auto; padding: 0 16px; }
+.top .wrap { display: flex; align-items: center; gap: 12px 24px; flex-wrap: wrap; min-height: 56px; }
+.mark { display: flex; align-items: center; gap: 10px; margin-right: auto; }
+.mark b { font: 800 22px/1 var(--f-sign); letter-spacing: .06em; }
+.mark span { font-size: 13px; color: var(--dim); }
+main.wrap { display: grid; grid-template-columns: minmax(0, 1.7fr) minmax(300px, 1fr); gap: 24px; padding-block: 20px 40px; align-items: start; }
+@media (max-width: 900px) { main.wrap { grid-template-columns: minmax(0, 1fr); } }
+.col { display: grid; gap: 16px; min-width: 0; }
+.card { background: var(--board-2); border: 1px solid var(--line); border-radius: 10px; padding: 16px; display: grid; gap: 12px; }
+.card h2 { font: 800 22px/.95 var(--f-sign); letter-spacing: .04em; text-transform: uppercase; }
+.row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.row > .grow { flex: 1 1 200px; min-width: 0; }
+input[type=text], select { min-height: 44px; padding: 8px 12px; border-radius: 8px; border: 1px solid var(--line-2); background: var(--board); width: 100%; font-size: 14px; }
+input[type=range] { width: 100%; min-height: 44px; accent-color: var(--brass); }
+.b { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; padding: 0 16px; border-radius: 8px; border: 1px solid var(--line-2); background: transparent; font-weight: 600; font-size: 14px; }
+.b:hover:not(:disabled) { border-color: var(--line-3); }
+.b:disabled { opacity: .4; cursor: not-allowed; }
+.b.go { background: var(--blue); border-color: var(--blue); color: var(--blue-ink); }
+.hint { font-size: 13px; color: var(--dim); }
+.hint.err, .err { color: var(--foul); }
+.hint.ok { color: var(--good); }
+ol.steps { margin: 0; padding-left: 20px; display: grid; gap: 4px; font-size: 14px; color: var(--dim); }
+ol.steps b { color: var(--chalk); font-weight: 600; }
+.stage { position: relative; background: #050807; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; line-height: 0; }
+.stage:not(.live) { aspect-ratio: 16 / 9; }
+.stage img { display: block; width: 100%; height: auto; user-select: none; -webkit-user-drag: none; }
+.stage canvas { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; cursor: crosshair; }
+.stage .empty { position: absolute; inset: 0; display: grid; place-content: center; gap: 6px; text-align: center; padding: 20px; color: var(--dim); line-height: 1.45; }
+.stage .empty b { font: 800 26px/1 var(--f-sign); letter-spacing: .05em; text-transform: uppercase; color: var(--chalk); }
+.preview { background: var(--tv); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; min-height: 120px; display: grid; place-items: center; line-height: 0; }
+.preview img { width: 100%; height: auto; display: block; }
+.preview .hint { padding: 28px 16px; text-align: center; line-height: 1.45; }
+ul.problems { margin: 0; padding-left: 18px; display: grid; gap: 4px; font-size: 13px; color: var(--foul); }
+</style>
+</head>
+<body>
+<header class="top"><div class="wrap">
+  <div class="mark">
+    <svg width="26" height="24" viewBox="0 0 26 24" aria-hidden="true"><path d="M13 2.5 24 21.5H2Z" fill="none" stroke="#e5ad3e" stroke-width="2.2" stroke-linejoin="round"/><circle cx="13" cy="15" r="3.4" fill="#ecefe9"/></svg>
+    <b>LOOPOOL</b><span>Table calibration</span>
+  </div>
+  <label class="row"><span class="label">Table</span>
+    <select id="table" style="width:auto;min-width:130px" aria-label="Table"><option>T1</option><option>T2</option><option>T3</option><option>T4</option></select></label>
+</div></header>
+
+<main class="wrap">
+  <section class="col" aria-label="Camera picture">
+    <div class="card">
+      <h2>Camera picture</h2>
+      <div class="row">
+        <div class="grow"><input type="text" id="src" placeholder="test_videos/demo.mp4" aria-label="Video file for this table" spellcheck="false" autocomplete="off"></div>
+        <button class="b" id="useSrc">Use this video</button>
+      </div>
+      <div class="hint" id="srcInfo" role="status">Checking this table's camera…</div>
+      <div class="stage" id="stage">
+        <img id="frame" alt="A still from the table camera" hidden>
+        <canvas id="ov" tabindex="0" aria-label="Click the four corners of the playing surface. Arrow keys move the selected corner." hidden></canvas>
+        <div class="empty" id="empty"><b>No picture yet</b><span>Choose a video above, then use the slider to find a moment when nothing is over the table.</span></div>
+      </div>
+      <label class="row" id="timeRow" hidden><span class="label" style="min-width:90px">Moment <span id="tval">0.0</span> s</span>
+        <div class="grow"><input type="range" id="time" min="0" max="0" step="0.5" value="0" aria-label="Moment in the video"></div></label>
+    </div>
+  </section>
+
+  <section class="col" aria-label="Corners and check">
+    <div class="card">
+      <h2>Corners</h2>
+      <ol class="steps">
+        <li><b>Click the four corners</b> of the playing surface, in any order: where the cushion edges (the inner edge of the rails) meet. In a pocket, click where the two edges would cross.</li>
+        <li><b>Drag</b> a corner to adjust it. Click a corner, then use the arrow keys for fine moves (Shift = bigger steps).</li>
+        <li>Check the <b>top-down view</b> below: the table should look square-on, with the pocket circles on the pockets.</li>
+      </ol>
+      <label><span class="label">Table size (playing surface)</span>
+        <select id="size" aria-label="Table size"><option value="7ft">7 ft · 193 × 96.5 cm</option><option value="8ft">8 ft · 224 × 112 cm</option><option value="9ft">9 ft · 254 × 127 cm</option></select></label>
+      <div class="row">
+        <button class="b" id="reset">Start over</button>
+        <button class="b" id="rotate" title="Use a different corner as the table's top-left, for example when the camera sees the table from the other end">Turn table view</button>
+      </div>
+    </div>
+    <div class="card">
+      <h2>Top-down check</h2>
+      <div class="preview" id="preview"><p class="hint" id="previewHint">Place all four corners to see the top-down view.</p><img id="previewImg" alt="Top-down view of the table" hidden></div>
+      <ul class="problems" id="problems" hidden></ul>
+      <button class="b go" id="save" disabled>Save calibration</button>
+      <div class="hint" id="status" role="status"></div>
+    </div>
+  </section>
+</main>
+
+<script>
+(() => {
+  'use strict';
+  const $ = s => document.querySelector(s);
+  const params = new URLSearchParams(location.search);
+  const table = (params.get('table') || 'T1').toUpperCase();
+  $('#table').value = [...$('#table').options].some(o => o.value === table) ? table : 'T1';
+  $('#table').onchange = () => { location.search = '?table=' + $('#table').value; };
+
+  const S = { pts: [], sel: -1, nat: null, rotate: 0, t: 0, labels: null, duration: 0, ready: false };
+  const img = $('#frame'), ov = $('#ov'), ctx = ov.getContext('2d');
+  const pin = { get: () => { try { return sessionStorage.getItem('loopool.pin') || ''; } catch (e) { return ''; } }, set: v => { try { sessionStorage.setItem('loopool.pin', v); } catch (e) { /* private window */ } } };
+
+  async function api(method, url, body, raw) {
+    const go = () => fetch(url, { method, cache: 'no-store', headers: Object.assign({}, body ? { 'Content-Type': 'application/json' } : {}, pin.get() ? { 'X-Staff-Pin': pin.get() } : {}), body: body ? JSON.stringify(body) : undefined });
+    let r = await go();
+    if (r.status === 401) { const p = window.prompt('Staff PIN'); if (p == null) return r; pin.set(p); r = await go(); }
+    return r;
+  }
+  const say = (el, text, cls) => { el.textContent = text; el.className = 'hint' + (cls ? ' ' + cls : ''); };
+  const payload = () => ({ corners: S.pts, table_size: $('#size').value, image_size: [S.nat.w, S.nat.h], rotate: S.rotate, t: S.t });
+
+  // ---- source and frame ----
+  async function loadSource() {
+    const j = await (await fetch(`/api/tables/${table}/source`)).json();
+    if (j.source) $('#src').value = j.source.path.replace(/^.*\/(test_videos\/)/, '$1');
+    if (j.info) {
+      S.duration = j.info.duration_s; $('#time').max = Math.max(0, Math.floor(S.duration * 2) / 2); $('#timeRow').hidden = false;
+      say($('#srcInfo'), `${j.info.width} × ${j.info.height}, ${j.info.fps.toFixed(1)} fps, ${S.duration.toFixed(0)} s`);
+      return true;
+    }
+    say($('#srcInfo'), j.source ? 'That video can no longer be opened.' : 'No camera is set for this table yet. Enter a video file below.', j.source ? 'err' : '');
+    return false;
+  }
+  $('#useSrc').onclick = async () => {
+    const path = $('#src').value.trim(); if (!path) return;
+    const r = await api('PUT', `/api/tables/${table}/source`, { kind: 'file', path });
+    if (!r.ok) { const j = await r.json().catch(() => ({})); say($('#srcInfo'), j.detail || 'Could not use that video.', 'err'); return; }
+    await start();
+  };
+  function loadFrame() {
+    return new Promise((res, rej) => { img.onload = res; img.onerror = rej; img.src = `/api/tables/${table}/calibration/frame.jpg?t=${S.t}&_=${Date.now()}`; })
+      .then(() => {
+        S.nat = { w: img.naturalWidth, h: img.naturalHeight }; img.hidden = false; ov.hidden = false; $('#empty').hidden = true; $('#stage').classList.add('live');
+        ov.width = S.nat.w; ov.height = S.nat.h; draw();
+      });
+  }
+  let tmr;
+  $('#time').oninput = () => { S.t = +$('#time').value; $('#tval').textContent = S.t.toFixed(1); clearTimeout(tmr); tmr = setTimeout(() => loadFrame().then(schedulePreview), 250); };
+
+  // ---- corners ----
+  const toImg = e => { const r = ov.getBoundingClientRect(); return [(e.clientX - r.left) * S.nat.w / r.width, (e.clientY - r.top) * S.nat.h / r.height]; };
+  const scale = () => ov.getBoundingClientRect().width / S.nat.w;
+  const nearest = (p, maxScreen) => { let best = -1, bd = maxScreen / scale(); S.pts.forEach((q, i) => { const d = Math.hypot(q[0] - p[0], q[1] - p[1]); if (d < bd) { bd = d; best = i; } }); return best; };
+  let drag = -1;
+  ov.addEventListener('pointerdown', e => {
+    if (!S.nat) return; const p = toImg(e), hit = nearest(p, 28);
+    if (hit >= 0) { drag = S.sel = hit; ov.setPointerCapture(e.pointerId); }
+    else if (S.pts.length < 4) { S.pts.push(p); S.sel = S.pts.length - 1; S.labels = null; changed(); }
+    ov.focus(); draw();
+  });
+  ov.addEventListener('pointermove', e => { if (drag < 0) return; S.pts[drag] = toImg(e); S.labels = null; changed(); draw(); });
+  ov.addEventListener('pointerup', () => { drag = -1; });
+  ov.addEventListener('keydown', e => {
+    if (S.sel < 0 || !e.key.startsWith('Arrow')) return; e.preventDefault();
+    const d = e.shiftKey ? 10 : 1, v = { ArrowLeft: [-d, 0], ArrowRight: [d, 0], ArrowUp: [0, -d], ArrowDown: [0, d] }[e.key];
+    S.pts[S.sel] = [S.pts[S.sel][0] + v[0], S.pts[S.sel][1] + v[1]]; S.labels = null; changed(); draw();
+  });
+  $('#reset').onclick = () => { S.pts = []; S.sel = -1; S.labels = null; S.rotate = 0; changed(); draw(); };
+  $('#rotate').onclick = () => { S.rotate = (S.rotate + 1) % 4; S.labels = null; changed(); };
+  $('#size').onchange = () => changed();
+
+  function draw() {
+    if (!S.nat) return; const k = 1 / scale();   // draw in screen pixels: the picture is shown smaller than its true size
+    ctx.clearRect(0, 0, ov.width, ov.height);
+    if (S.pts.length > 1) { ctx.beginPath(); S.pts.forEach((p, i) => i ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1])); if (S.pts.length === 4) ctx.closePath(); ctx.strokeStyle = '#67d394'; ctx.lineWidth = 1.5 * k; ctx.stroke(); }
+    S.pts.forEach((p, i) => {
+      ctx.beginPath(); ctx.arc(p[0], p[1], (i === S.sel ? 7 : 5) * k, 0, 7); ctx.fillStyle = i === S.sel ? '#e5ad3e' : '#ff7a6b'; ctx.fill();
+      ctx.lineWidth = 1.5 * k; ctx.strokeStyle = '#0e1714'; ctx.stroke();
+      ctx.fillStyle = '#ecefe9'; ctx.font = `600 ${13 * k}px "IBM Plex Mono", monospace`; ctx.fillText((S.labels && S.labels[i]) || String(i + 1), p[0] + 9 * k, p[1] - 8 * k);
+    });
+  }
+
+  // ---- live top-down check and save ----
+  let pt, pseq = 0;
+  function changed() { $('#save').disabled = S.pts.length !== 4; setProblems([]); say($('#status'), ''); schedulePreview(); }
+  function schedulePreview() { clearTimeout(pt); if (S.pts.length === 4 && S.nat) pt = setTimeout(preview, 200); else showPreview(null); }
+  function setProblems(list) { const ul = $('#problems'); ul.hidden = !list.length; ul.replaceChildren(...list.map(t => Object.assign(document.createElement('li'), { textContent: t }))); }
+  function showPreview(url) {
+    $('#previewImg').hidden = !url; $('#previewHint').hidden = !!url;
+    if (url) { const old = $('#previewImg').src; $('#previewImg').src = url; if (old.startsWith('blob:')) URL.revokeObjectURL(old); }
+  }
+  async function preview() {
+    const my = ++pseq, r = await api('POST', `/api/tables/${table}/calibration/preview`, payload());
+    if (my !== pseq) return;
+    if (r.ok) {
+      try { const c = JSON.parse(r.headers.get('X-Corners') || 'null'); if (c) S.labels = S.pts.map(p => ['TL', 'TR', 'BR', 'BL'][c.reduce((b, q, i, a) => Math.hypot(q[0] - p[0], q[1] - p[1]) < Math.hypot(a[b][0] - p[0], a[b][1] - p[1]) ? i : b, 0)]); } catch (e) { /* labels are a nicety */ }
+      showPreview(URL.createObjectURL(await r.blob())); setProblems([]); draw();
+    } else {
+      const j = await r.json().catch(() => ({})); showPreview(null);
+      $('#previewHint').textContent = 'No top-down view yet.'; setProblems((j.detail && j.detail.problems) || [typeof j.detail === 'string' ? j.detail : 'Could not build the view.']);
+    }
+  }
+  $('#save').onclick = async () => {
+    const body = payload(); delete body.t; $('#save').disabled = true; say($('#status'), 'Saving…');
+    const r = await api('PUT', `/api/tables/${table}/calibration`, body), j = await r.json().catch(() => ({}));
+    if (r.ok) { say($('#status'), `Saved for ${table}. The referee will use this from now on.`, 'ok'); setProblems(j.problems || []); }
+    else { say($('#status'), 'Not saved.', 'err'); setProblems((j.detail && j.detail.problems) || [typeof j.detail === 'string' ? j.detail : 'Something went wrong.']); }
+    $('#save').disabled = S.pts.length !== 4;
+  };
+
+  async function start() {
+    if (!(await loadSource())) return;
+    const cal = await (await fetch(`/api/tables/${table}/calibration`)).json();
+    await loadFrame().catch(() => say($('#srcInfo'), 'Could not read a picture from that video.', 'err'));
+    if (!S.nat) return;
+    if (cal.calibrated) {
+      const [cw, ch] = cal.calibration.image_size;
+      S.pts = cal.calibration.corners_px.map(p => [p[0] * S.nat.w / cw, p[1] * S.nat.h / ch]); S.labels = ['TL', 'TR', 'BR', 'BL'];
+      $('#size').value = cal.table_size === 'custom' ? '7ft' : cal.table_size; S.rotate = 0;
+      say($('#status'), 'A calibration is already saved for this table. Drag the corners to change it.');
+    }
+    $('#save').disabled = S.pts.length !== 4; draw(); schedulePreview();
+  }
+  window.addEventListener('resize', draw);
+  start();
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,30 @@
+# secrets: keep keys in .env only, never commit them
+.env
+.env.*
+!.env.example
+
+# python
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+
+# runtime data: SQLite, calibration, snapshots, debug output
+data/
+out/
+
+# model weights (large, swappable via YOLO_MODEL_PATH)
+models/
+*.pt
+*.onnx
+
+# test footage: possibly not ours to redistribute (see test_videos/README.md).
+# Ground-truth JSON and the README are tracked.
+test_videos/*
+!test_videos/README.md
+!test_videos/*.json
+!test_videos/*.json.gz
+
+.DS_Store

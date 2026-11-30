@@ -1,0 +1,20 @@
+{
+  "video": "demo.mp4",
+  "status": "DRAFT - please confirm. Derived from the pipeline's own output and spot-checked against the video frames (pot pockets, first-contact balls and counts); it is NOT an independent hand labelling. The ball NUMBERS are the least certain part: they come from the camera's colour/number reading. Check them in out/phase4_shots.mp4 (python -m loopool.vision.debug_view ... --shots ... --only-shots) and correct anything wrong.",
+  "tolerance": {"start_s": 0.6, "pot_s": 0.8},
+  "pockets": "0 top-left, 1 top-middle, 2 top-right, 3 bottom-left, 4 bottom-middle, 5 bottom-right",
+  "balls_note": "balls_before / balls_after are the numbers of balls on the table, counted by the detector at quiet moments (independent of the tracker's identities)",
+  "shots": [
+    {"start_s": 10.9, "first_contact": "unchecked", "potted": [], "scratch": false, "balls_before": 16, "balls_after": 16, "note": "the break: the cue ball hits the head ball of the rack, nothing is potted"},
+    {"start_s": 48.7, "first_contact": 4, "potted": [13], "pockets": {"13": 3}, "scratch": false, "balls_before": 16, "balls_after": 15, "note": "cue hits 4, which knocks the 13 into the bottom-left pocket"},
+    {"start_s": 62.8, "first_contact": 10, "potted": [], "scratch": false, "balls_before": 15, "balls_after": 15, "note": "a miss: the cue ball hits the 10 and nothing goes in; the pocket exit the tracker reports at 64.9 s is the cue stick, not a ball"},
+    {"start_s": 82.4, "first_contact": 3, "potted": [3], "pockets": {"3": 2}, "scratch": false, "balls_before": 15, "balls_after": 14, "note": "a hard shot across the table; the 3 goes into the top-right pocket"},
+    {"start_s": 108.8, "first_contact": 6, "potted": [6], "pockets": {"6": 2}, "scratch": false, "balls_before": 14, "balls_after": 13},
+    {"start_s": 129.4, "first_contact": 1, "potted": [1], "pockets": {"1": 4}, "scratch": false, "balls_before": 13, "balls_after": 12},
+    {"start_s": 145.1, "first_contact": 7, "potted": [7], "pockets": {"7": 1}, "scratch": false, "balls_before": 12, "balls_after": 11},
+    {"start_s": 156.1, "first_contact": 2, "potted": [2], "pockets": {"2": 0}, "scratch": false, "balls_before": 11, "balls_after": 10},
+    {"start_s": 171.0, "first_contact": 4, "potted": [4], "pockets": {"4": 3}, "scratch": false, "balls_before": 10, "balls_after": 9},
+    {"start_s": 187.4, "first_contact": 5, "potted": [5], "pockets": {"5": 2}, "scratch": false, "balls_before": 9, "balls_after": 8, "note": "a long shot along the top cushion; the 5 goes into the top-right pocket"},
+    {"start_s": 196.7, "first_contact": 8, "potted": [8], "pockets": {"8": 4}, "scratch": false, "balls_before": 8, "balls_after": 7, "note": "the 8 sits at the bottom-middle pocket and is knocked in: the game-ending shot"}
+  ]
+}
